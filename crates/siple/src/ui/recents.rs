@@ -723,55 +723,78 @@ fn row(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, e: &HistoryEntry, out: &mut
     let call_w = 34.0;
     let right_w = TIME_W + call_w + more_w + 3.0 * 8.0;
     let text_w = (inner.width() - GLYPH_W - right_w - 8.0).max(40.0);
-    row.allocate_ui_with_layout(
-        egui::vec2(text_w, ROW_H),
-        Layout::top_down(Align::Min).with_main_align(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add(
-                egui::Label::new(strong(&name, FS_BODY).color(if missed {
-                    p.err.ink
-                } else {
-                    p.text
-                }))
-                .truncate()
-                .selectable(false),
-            );
-            let mut parts = Vec::new();
-            let num = short_uri(&e.remote_uri).into_owned();
-            if num != name {
-                parts.push(num);
-            }
-            if multi {
-                parts.push(if snap.accounts.iter().any(|a| a.id == e.account) {
-                    e.account.clone()
-                } else {
-                    format!("{} (removed)", e.account)
-                });
-            }
-            if let Some(l) = outcome_label(e) {
-                parts.push(l);
-            }
-            ui.add(
-                egui::Label::new(
-                    RichText::new(parts.join(" \u{b7} "))
-                        .size(FS_SMALL)
-                        .color(p.muted),
-                )
-                .truncate()
-                .selectable(false),
-            );
-        },
+    // egui cannot center a multi-line top-down group, so both two-line blocks (name over
+    // details, time over talk time) are placed at computed rects centered on the row.
+    let (name_h, sub_h, time_h, micro_h) = row.fonts_mut(|f| {
+        (
+            f.row_height(&egui::FontId::new(FS_BODY, crate::theme::semibold())),
+            f.row_height(&egui::FontId::proportional(FS_SMALL)),
+            f.row_height(&egui::FontId::proportional(FS_SMALL)),
+            f.row_height(&egui::FontId::proportional(FS_MICRO)),
+        )
+    });
+    let text_left = inner.left() + GLYPH_W + 8.0;
+    let line_gap = 2.0;
+    let mut text_y = rect.center().y - (name_h + line_gap + sub_h) / 2.0;
+    let mut text_line = |ui: &mut egui::Ui, h: f32, label: egui::Label| {
+        let r = egui::Rect::from_min_size(egui::pos2(text_left, text_y), egui::vec2(text_w, h));
+        text_y += h + line_gap;
+        ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r)
+                .layout(Layout::left_to_right(Align::Center)),
+        )
+        .add(label);
+    };
+    text_line(
+        ui,
+        name_h,
+        egui::Label::new(strong(&name, FS_BODY).color(if missed { p.err.ink } else { p.text }))
+            .truncate()
+            .selectable(false),
     );
+    let mut parts = Vec::new();
+    let num = short_uri(&e.remote_uri).into_owned();
+    if num != name {
+        parts.push(num);
+    }
+    if multi {
+        parts.push(if snap.accounts.iter().any(|a| a.id == e.account) {
+            e.account.clone()
+        } else {
+            format!("{} (removed)", e.account)
+        });
+    }
+    if let Some(l) = outcome_label(e) {
+        parts.push(l);
+    }
+    text_line(
+        ui,
+        sub_h,
+        egui::Label::new(
+            RichText::new(parts.join(" \u{b7} "))
+                .size(FS_SMALL)
+                .color(p.muted),
+        )
+        .truncate()
+        .selectable(false),
+    );
+    row.allocate_space(egui::vec2(text_w, ROW_H));
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (more, _) = egui::containers::menu::MenuButton::from_button(
-            egui::Button::new(RichText::new("\u{2026}").size(FS_BODY + 3.0).color(p.muted))
+            egui::Button::new("")
                 .frame_when_inactive(false)
                 .corner_radius(CornerRadius::same(R_MD))
                 .min_size(egui::vec2(more_w, 28.0)),
         )
         .ui(ui, |ui| menu_items(ui, cx, st, e, out));
+        // Three dots painted on the button's center: the font's ellipsis sits on the baseline.
+        let c = more.rect.center();
+        for dx in [-5.0, 0.0, 5.0] {
+            ui.painter()
+                .circle_filled(egui::pos2(c.x + dx, c.y), 1.6, p.muted);
+        }
         more.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
@@ -812,28 +835,31 @@ fn row(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, e: &HistoryEntry, out: &mut
         if call.clicked() {
             call_back(cx, st, e, None, out);
         }
-        ui.allocate_ui_with_layout(
-            egui::vec2(TIME_W, ROW_H),
-            Layout::top_down(Align::Max).with_main_align(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(
-                    RichText::new(cx.vm.tz.naive(e.started_at).format("%H:%M").to_string())
-                        .size(FS_SMALL)
-                        .color(p.text),
-                );
-                if e.answered_at.is_some() {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(talk_label(e.talk_secs()))
-                                .size(FS_MICRO)
-                                .color(p.muted),
-                        )
-                        .extend(),
-                    );
-                }
-            },
+        let (time_rect, _) = ui.allocate_exact_size(egui::vec2(TIME_W, ROW_H), Sense::hover());
+        let talk = e.answered_at.map(|_| talk_label(e.talk_secs()));
+        let block_h = time_h + talk.as_ref().map_or(0.0, |_| line_gap + micro_h);
+        let mut y = rect.center().y - block_h / 2.0;
+        let mut time_line = |ui: &mut egui::Ui, h: f32, text: RichText| {
+            let r =
+                egui::Rect::from_min_size(egui::pos2(time_rect.left(), y), egui::vec2(TIME_W, h));
+            y += h + line_gap;
+            ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(r)
+                    .layout(Layout::right_to_left(Align::Center)),
+            )
+            .add(egui::Label::new(text).extend().selectable(false));
+        };
+        time_line(
+            ui,
+            time_h,
+            RichText::new(cx.vm.tz.naive(e.started_at).format("%H:%M").to_string())
+                .size(FS_SMALL)
+                .color(p.text),
         );
+        if let Some(t) = talk {
+            time_line(ui, micro_h, RichText::new(t).size(FS_MICRO).color(p.muted));
+        }
     });
 }
 
