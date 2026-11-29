@@ -19,9 +19,6 @@ on:
       - "Cargo.lock"
       - ".github/workflows/interop.yml"
   workflow_dispatch:
-  # Nightly: catches drift in the Alpine FreeSWITCH/Asterisk packages.
-  schedule:
-    - cron: "17 4 * * *"
 
 permissions:
   contents: read

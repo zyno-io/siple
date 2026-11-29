@@ -9,8 +9,8 @@ Siple is a desktop SIP softphone written in Rust (egui GUI, no Electron, no Open
 standards-based PBX or SIP provider (Asterisk/FreePBX, FreeSWITCH, Kamailio-fronted platforms, hosted UCaaS)
 and is built to be driven by scripts and AI agents as well as by hand.
 
-Interop is tested in CI, not just claimed: every push to `main`, every PR that touches the SIP stack, and a nightly
-run exercise Siple against FreeSWITCH 1.10 and Asterisk 22 LTS containers. The suite covers registration over UDP, TCP
+Interop is tested in CI, not just claimed: every push to `main` and every PR that touches the SIP stack exercise Siple
+against FreeSWITCH 1.10 and Asterisk 22 LTS containers. The suite covers registration over UDP, TCP
 and TLS, calls with SDES-SRTP, hold, blind and attended (Replaces) transfer, BLF and MWI
 ([`interop.yml`](.github/workflows/interop.yml), fixtures in [`tests/interop/`](tests/interop/)).
 
