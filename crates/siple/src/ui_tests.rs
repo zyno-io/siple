@@ -1037,8 +1037,8 @@ fn composer_buttons_and_blf_suggestions() {
 #[test]
 fn composer_links_an_existing_second_call() {
     let mut h = composer_harness(TransferEnter::Consult);
-    // c2 has no display name, so it is listed by its URI.
-    click_first(&mut h, "sip:+4930123456@pbx.example.test (L2)");
+    // c2 has no display name, so it is listed by its number.
+    click_first(&mut h, "+4930123456 (L2)");
     assert_eq!(
         take(&mut h),
         [UiAction::ConsultLink("c1".into(), "c2".into())]

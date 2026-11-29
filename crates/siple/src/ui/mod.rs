@@ -730,11 +730,35 @@ pub(crate) fn state_tone(p: &Palette, s: CallState) -> Tone {
     }
 }
 
-pub(crate) fn display_name(c: &CallInfo) -> &str {
-    c.remote_display
-        .as_deref()
-        .filter(|d| !d.is_empty())
-        .unwrap_or(&c.remote_uri)
+pub(crate) fn display_name(c: &CallInfo) -> std::borrow::Cow<'_, str> {
+    match c.remote_display.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => d.into(),
+        None => short_uri(&c.remote_uri),
+    }
+}
+
+/// The address as people read it: a phone number or extension (`sip:116@pbx.example.test`,
+/// `tel:+15551234567;phone-context=...`) shows as just the number; any other address is unchanged.
+pub(crate) fn short_uri(uri: &str) -> std::borrow::Cow<'_, str> {
+    let bare = uri.trim().trim_start_matches('<').trim_end_matches('>');
+    let Some((scheme, rest)) = bare.split_once(':') else {
+        return uri.into();
+    };
+    if !["sip", "sips", "tel"].contains(&scheme.to_ascii_lowercase().as_str()) {
+        return uri.into();
+    }
+    // `sip:host` has no user part; `tel:` never has a host.
+    let user = match rest.split_once('@') {
+        Some((user, _)) => user,
+        None if scheme.eq_ignore_ascii_case("tel") => rest,
+        None => return uri.into(),
+    };
+    let user = user.split(';').next().unwrap_or(user);
+    let dialable = user.chars().any(|ch| ch.is_ascii_digit())
+        && user
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || "+*#-.() ".contains(ch));
+    if dialable { user.into() } else { uri.into() }
 }
 
 pub(crate) fn blink_on(ui: &egui::Ui) -> bool {
@@ -1036,4 +1060,35 @@ pub(crate) fn meter_segments_for_tests(db: f32) -> usize {
 #[cfg(test)]
 pub(crate) fn wizard_needed_for_tests(snap: &Snapshot) -> bool {
     wizard::needs_setup(snap)
+}
+
+#[cfg(test)]
+mod short_uri_tests {
+    use super::short_uri;
+
+    #[test]
+    fn numbers_drop_scheme_and_host() {
+        assert_eq!(short_uri("sip:116@sip.example.test"), "116");
+        assert_eq!(
+            short_uri("sips:+15551234567@pbx.example.test;user=phone"),
+            "+15551234567"
+        );
+        assert_eq!(short_uri("<sip:*97@pbx.example.test>"), "*97");
+        assert_eq!(
+            short_uri("tel:+1-555-123-4567;phone-context=example.test"),
+            "+1-555-123-4567"
+        );
+    }
+
+    #[test]
+    fn named_addresses_stay_whole() {
+        assert_eq!(
+            short_uri("sip:alice@example.test"),
+            "sip:alice@example.test"
+        );
+        assert_eq!(short_uri("sip:pbx.example.test"), "sip:pbx.example.test");
+        assert_eq!(short_uri("sip:192.0.2.10"), "sip:192.0.2.10");
+        assert_eq!(short_uri("sip:#@example.test"), "sip:#@example.test");
+        assert_eq!(short_uri("116"), "116");
+    }
 }
