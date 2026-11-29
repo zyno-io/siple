@@ -649,6 +649,8 @@ pub struct Config {
     pub audio: AudioConfig,
     /// `[calls]` multi-line behavior shared by all accounts.
     pub calls: CallsConfig,
+    /// `[history]` local call history.
+    pub history: HistoryConfig,
     /// `[ui]` desktop UI settings (hot; the GUI reads them as it learns to).
     pub ui: UiConfig,
     /// `[speech]` external TTS / STT commands.
@@ -711,6 +713,28 @@ impl Default for CallsConfig {
             hold_scope: HoldScope::default(),
             resume_after_failed_transfer: true,
             decline_code: 486,
+        }
+    }
+}
+
+/// `[history]`: local call history (`history.jsonl` next to config.toml). Hot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HistoryConfig {
+    /// Record finished calls. Turning it off never deletes stored calls.
+    pub enabled: bool,
+    /// Forget calls older than this many days (0 = no age limit).
+    pub retention_days: u32,
+    /// Keep at most this many calls; the oldest are dropped first.
+    pub max_entries: u32,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            retention_days: 90,
+            max_entries: 2000,
         }
     }
 }
