@@ -110,8 +110,7 @@ Store editions (Mac App Store, Microsoft Store, Flathub) have their own page: [S
 - Replace `chrono` with `jiff` (RUSTSEC-2026-0543: chrono is unmaintained; ignored in `deny.toml` until then). About 40
   files: timestamps and RFC 3339 output in events, logs and `state.toml`; keep the formats byte-identical.
 - End-to-end test for moving a TCP/TLS call after a network change (the call-move tests are UDP only).
-- A public interop fixture (docker-compose FreeSWITCH and Asterisk) in CI, so interop tests run without a private PBX.
-  On top of it: real interface churn in a privileged Linux container, and a soak that flaps an interface 200 times and
+- On top of the interop fixtures (`tests/interop/`, `interop.yml`): real interface churn in a privileged Linux container, and a soak that flaps an interface 200 times and
   checks for leaked sockets, exactly one registrar binding and no duplicate subscriptions.
 - `ci.yml` never compiles `aarch64-pc-windows-msvc`; only `release.yml` and `store.yml` do (a cross build of about 35
   minutes), so an arm64-only break surfaces at release time.

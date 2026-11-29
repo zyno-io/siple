@@ -6,28 +6,17 @@
 //! (ROC) increment in both directions; the check at 25 min sits well past it.
 #![cfg(unix)]
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use siple_core::control::client::ControlClient;
 use siple_core::{App, AppOptions, LoggingMode};
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 const TOTAL: Duration = Duration::from_secs(25 * 60);
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn srtp_soak_crosses_the_rtp_sequence_wrap() {
@@ -35,7 +24,7 @@ async fn srtp_soak_crosses_the_rtp_sequence_wrap() {
         eprintln!("skipped (set SIPLE_SOAK=1; runs ~26 min)");
         return;
     }
-    let env = pbx_env();
+    let env = pbx::env();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(

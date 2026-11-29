@@ -37,27 +37,47 @@ cargo test --workspace
 - On Linux and Windows skip the GUI snapshot tests: `cargo test --workspace -- --skip visual_tests`.
   The reference images are rendered on macOS (Metal), so the visual tests only pass there.
 - Interop tests run against a real PBX and are skipped unless `SIPLE_INTEROP=1`. See
-  [Interop tests](#interop-tests). Most contributors can ignore them; CI does not run them.
+  [Interop tests](#interop-tests). CI runs them against containerized fixtures (`interop.yml`); locally you can do the
+  same with `tests/interop/run.sh`.
 - `SIPLE_SIPP=1` enables the sipp edge-case scenarios in `tests/sipp/` (needs `sipp` on `PATH`, or set
   `SIPLE_SIPP_BIN` to its path).
 
 ### Interop tests
 
 The interop tests (`crates/siple-sip/tests/interop*.rs`, `crates/siple-core/tests/{interop_*,soak}.rs`) talk to a
-FreeSWITCH or Asterisk test PBX that you run yourself. They are skipped unless gated by an env var:
+FreeSWITCH or Asterisk test PBX. They are skipped unless gated by an env var. CI runs them against the containerized
+fixtures in `tests/interop/{freeswitch,asterisk}` (workflow `interop.yml`, one job per PBX, host networking). To do the
+same on a Linux machine with docker: `tests/interop/run.sh freeswitch` (or `asterisk`); it builds the image, waits for
+the PBX, writes `tests/interop/fixture.<pbx>.env` (git-ignored) and runs the tests. Docker Desktop and colima on a Mac
+cannot give the PBX host networking, so use a Linux host. You can also run your own PBX:
 
 | Variable | Meaning |
 |---|---|
 | `SIPLE_INTEROP=1` | enable the interop tests (run with `-- --test-threads=1`; they share PBX users) |
 | `SIPLE_SOAK=1` | enable the long SRTP soak test |
 | `SIPLE_INTEROP_STT=1`, `SIPLE_INTEROP_STT_CMD` | optional speech-to-text check of an IVR prompt |
-| `SIPLE_INTEROP_RTP_RANGE` | RTP port range to use, if the PBX is behind a firewall |
+| `SIPLE_INTEROP_VM=1` | also run the voicemail/MWI part (leaves a message in box 1017; about 50 s more) |
+| `SIPLE_INTEROP_RTP_RANGE` | RTP port range to use, if the PBX is behind a firewall or on the same host (`20000-20999`) |
+| `SIPLE_INTEROP_PBX_ENV` | absolute path of the env file to use instead of `tests/interop/pbx.env` (the fixture runs use their own) |
 | `SIPLE_WIRE=1` | print the SIP trace |
 
-The PBX details are read from `tests/interop/pbx.env` (git-ignored), one `KEY=value` per line:
-`PBX_HOST`, `PBX_DOMAIN`, `PBX_PASSWORD`, `PBX_ECHO_EXT`, `PBX_TONE_EXT` and optionally `PBX_SSH`
-(an ssh target used to read registration state with `fs_cli`; skipped when unset). The tests expect
-users 1001 and 1003-1005 on the PBX and an echo and a tone extension.
+The PBX details are read from `tests/interop/pbx.env` (git-ignored) or `$SIPLE_INTEROP_PBX_ENV`, one `KEY=value` per
+line:
+
+| Key | Meaning |
+|---|---|
+| `PBX_HOST` | bare IP of the PBX (SIP on its default ports 5060 UDP/TCP and 5061 TLS) |
+| `PBX_DOMAIN` | the SIP domain (the FreeSWITCH fixture uses its IP) |
+| `PBX_PASSWORD` | the password of every test user (`siple-interop` in the fixtures) |
+| `PBX_ECHO_EXT`, `PBX_TONE_EXT` | echo extension (`9196`) and 1000 Hz tone extension (`9999`) |
+| `PBX_KIND` | `freeswitch` (default) or `asterisk`: selects the PBX CLI commands used for the PBX-side checks |
+| `PBX_SSH` | optional. `local` runs `docker exec` on this machine; any other value is an ssh target whose host runs docker. Used to read registrations and channels (and hang up on a panic). When unset the PBX-side checks are skipped with a printed note |
+| `PBX_CONTAINER` | the PBX container for those checks (default `siple-fs` / `siple-asterisk`) |
+| `PBX_CLI_REQUIRED` | optional. `1` makes a failing PBX CLI fail the test instead of skipping the PBX-side check (the fixtures set it) |
+
+The tests expect users 1001 and 1003-1019 (all with `PBX_PASSWORD`), the echo (9196) and tone (9999) extensions, an IVR
+that speaks within 10 s on 5000, voicemail for every user, and BLF hints for 1018 and 1019. Use the fixtures as the
+reference configuration.
 
 ### Visual snapshots
 

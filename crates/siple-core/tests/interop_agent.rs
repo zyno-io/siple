@@ -5,9 +5,7 @@
 //! `SIPLE_INTEROP_STT_CMD='["whisper-cli","-m","...","-f","{in}","-nt","-np"]'`.
 #![cfg(unix)]
 
-use std::collections::HashMap;
 use std::io::Cursor;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -19,6 +17,9 @@ use siple_core::{App, AppOptions, LoggingMode};
 use siple_media::goertzel;
 use tokio::io::AsyncWriteExt;
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 const USER: &str = "1001";
 
 /// The tests share the PBX channel count: run one at a time.
@@ -26,40 +27,6 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn enabled() -> bool {
     std::env::var("SIPLE_INTEROP").is_ok_and(|v| v == "1")
-}
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
-}
-
-/// Hangs up every PBX channel if the test panics (best effort: needs ssh to the PBX host, which
-/// is absent inside the build container; the app's own drop ends the calls then).
-struct HangupOnPanic;
-
-impl Drop for HangupOnPanic {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let _ = Command::new("ssh")
-                .args([
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=5",
-                    pbx_env().get("PBX_SSH").map_or("", String::as_str),
-                    "docker exec siple-fs fs_cli -x 'hupall NORMAL_CLEARING'",
-                ])
-                .output();
-        }
-    }
 }
 
 fn media_prefix() -> String {
@@ -96,7 +63,7 @@ async fn control(app: &App, name: &str) -> ControlClient {
 }
 
 async fn rig() -> Rig {
-    let env = pbx_env();
+    let env = pbx::env();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let speech = stt_cmd()
@@ -202,8 +169,8 @@ async fn echo_play_then_listen() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let _guard = HangupOnPanic;
-    let env = pbx_env();
+    let _guard = pbx::HangupOnPanic;
+    let env = pbx::env();
     let mut r = rig().await;
     let call = r.dial(&env["PBX_ECHO_EXT"]).await;
 
@@ -261,8 +228,8 @@ async fn tone_stream_listen_max_duration() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let _guard = HangupOnPanic;
-    let env = pbx_env();
+    let _guard = pbx::HangupOnPanic;
+    let env = pbx::env();
     let mut r = rig().await;
     let call = r.dial(&env["PBX_TONE_EXT"]).await;
     let l =
@@ -287,7 +254,7 @@ async fn ivr_prompt_detected() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let _guard = HangupOnPanic;
+    let _guard = pbx::HangupOnPanic;
     let mut r = rig().await;
     let stt = stt_cmd().is_some();
     let call = r.dial("5000").await;
@@ -320,8 +287,8 @@ async fn stream_echo_roundtrip() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let _guard = HangupOnPanic;
-    let env = pbx_env();
+    let _guard = pbx::HangupOnPanic;
+    let env = pbx::env();
     let mut r = rig().await;
     let call = r.dial(&env["PBX_ECHO_EXT"]).await;
 

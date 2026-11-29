@@ -1,6 +1,12 @@
 <!-- siple-rename: keep (this file documents the legacy ZynoPhone names on purpose) -->
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- CI: new `interop.yml` workflow runs the interop tests against containerized FreeSWITCH and Asterisk fixtures (`tests/interop/`).
+
 ## 0.2.11 (2026-11-28)
 
 ### Changed

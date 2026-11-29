@@ -1,67 +1,23 @@
 //! Calls through a FreeSWITCH/Asterisk test PBX (see CONTRIBUTING.md, "Interop tests"), driven via the control API.
-//! Gated: `SIPLE_INTEROP=1`. The PBX rejects OSRTP offers (RTP/AVP + a=crypto) with 488, so
-//! non-TLS accounts use `srtp = "off"` (as in the siple-sip interop test). Uses users 1009 (UDP), 1010 (TCP) and 1011 (TLS) only.
+//! Gated: `SIPLE_INTEROP=1`. FreeSWITCH rejects OSRTP offers (RTP/AVP + a=crypto) with 488 and Asterisk
+//! answers them plain or with SRTP, so non-TLS accounts use `srtp = "off"` (as in the siple-sip interop test). Uses users 1009 (UDP), 1010 (TCP) and 1011 (TLS) only.
 #![cfg(unix)]
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use siple_core::control::client::ControlClient;
 use siple_core::{App, AppOptions, LoggingMode};
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 /// The tests share the PBX channel count: run one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn enabled() -> bool {
     std::env::var("SIPLE_INTEROP").is_ok_and(|v| v == "1")
-}
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
-}
-
-fn fs_channels() -> Option<String> {
-    let out = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            pbx_env().get("PBX_SSH").map_or("", String::as_str),
-            "docker exec siple-fs fs_cli -x 'show channels'",
-        ])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// Waits until FreeSWITCH reports no channels. `None` if ssh is unavailable.
-fn fs_channels_drained() -> Option<bool> {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let out = fs_channels()?;
-        eprintln!("fs_cli show channels: {}", out.trim().replace('\n', " | "));
-        if out.contains("0 total") {
-            return Some(true);
-        }
-        if Instant::now() > deadline {
-            return Some(false);
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
 }
 
 struct Rig {
@@ -172,7 +128,7 @@ async fn pbx_tone_and_echo() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let env = pbx_env();
+    let env = pbx::env();
     let mut r = rig(&account(&env, "1009", "udp", "srtp = \"off\""), &["u1009"]).await;
 
     // 9999: FreeSWITCH plays a tone to us.
@@ -240,8 +196,8 @@ async fn pbx_tone_and_echo() {
     assert!(t["count"].as_u64().unwrap() >= 4, "{t}");
 
     r.app.shutdown().await;
-    if let Some(drained) = fs_channels_drained() {
-        assert!(drained, "FreeSWITCH still has channels");
+    if let Some(drained) = pbx::channels_drained(Duration::from_secs(15)) {
+        assert!(drained, "the PBX still has channels");
     }
 }
 
@@ -254,7 +210,7 @@ async fn bridged_call_tcp_to_tls() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let env = pbx_env();
+    let env = pbx::env();
     let mut used = "mandatory";
     let mut outcome = bridged(&env, "mandatory").await;
     if let Err(e) = &outcome {
@@ -264,8 +220,8 @@ async fn bridged_call_tcp_to_tls() {
     }
     eprintln!("bridged call srtp policy used on 1011: {used}");
     outcome.unwrap_or_else(|e| panic!("bridged call failed: {e}"));
-    if let Some(drained) = fs_channels_drained() {
-        assert!(drained, "FreeSWITCH still has channels");
+    if let Some(drained) = pbx::channels_drained(Duration::from_secs(15)) {
+        assert!(drained, "the PBX still has channels");
     }
 }
 

@@ -1,11 +1,11 @@
 //! Interop against a FreeSWITCH/Asterisk test PBX (see CONTRIBUTING.md, "Interop tests"). Gated: set `SIPLE_INTEROP=1`.
-//! Credentials come from `tests/interop/pbx.env` at the repo root. Uses users 1003 (UDP), 1004
-//! (TCP) and 1005 (TLS, `tls_verify = false`) only. Registration state on the PBX is verified
-//! through `ssh $PBX_SSH ... fs_cli` when that works non-interactively; otherwise that part is
-//! skipped (with a printed note) and only the client-side state is asserted.
+//! Credentials come from `tests/interop/pbx.env` at the repo root (or `$SIPLE_INTEROP_PBX_ENV`).
+//! Uses users 1003 (UDP), 1004 (TCP) and 1005 (TLS, `tls_verify = false`) only. Registration
+//! state on the PBX is verified through the PBX CLI (`PBX_SSH`, see `tests/interop/pbx.rs`) when
+//! it is configured; otherwise that part is skipped (with a printed note) and only the
+//! client-side state is asserted.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,24 +16,14 @@ use siple_sip::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 /// The tests share PBX users 1003-1005, so they run one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn enabled() -> bool {
     std::env::var("SIPLE_INTEROP").is_ok_and(|v| v == "1")
-}
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
 }
 
 type WireRecord = (String, WireDirection, String, Vec<u8>);
@@ -75,7 +65,7 @@ fn rig() -> Rig {
         stack,
         events,
         wire,
-        env: pbx_env(),
+        env: pbx::env(),
     }
 }
 
@@ -124,37 +114,6 @@ async fn wait(
 
 fn registered(s: &AccountStatus) -> bool {
     matches!(s.registration, RegState::Registered { .. })
-}
-
-/// `sofia status profile internal reg` via ssh; `None` when ssh is not usable non-interactively.
-fn fs_reg() -> Option<String> {
-    let out = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            pbx_env().get("PBX_SSH").map_or("", String::as_str),
-            "docker exec siple-fs fs_cli -x 'sofia status profile internal reg'",
-        ])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// The registration block of `user` in the fs_cli output, if any (blocks start at `Call-ID:`).
-fn fs_block(dump: &str, user: &str) -> Option<String> {
-    dump.split("Call-ID:")
-        .skip(1)
-        .find(|b| {
-            b.lines().any(|l| {
-                l.split_once(':')
-                    .is_some_and(|(k, v)| k.trim() == "Auth-User" && v.trim() == user)
-            })
-        })
-        .map(|b| format!("Call-ID:{b}"))
 }
 
 fn port_of(contact: &str) -> String {
@@ -209,20 +168,21 @@ async fn register_one(
         ),
         Transport::Auto => unreachable!("interop accounts use a fixed transport"),
     }
-    if let Some(dump) = fs_reg() {
-        let block = fs_block(&dump, user)
-            .unwrap_or_else(|| panic!("FS has no registration for {user}:\n{dump}"));
-        println!("[{user}] FS says:\n{block}");
-        assert!(block.contains(&format!("Registered({fs_tag})")), "{block}");
-        assert!(
-            block.lines().any(|l| l
-                .split_once(':')
-                .is_some_and(|(k, v)| k.trim() == "Port" && v.trim() == port_of(&contact))),
-            "FS sees our contact port {}:\n{block}",
-            port_of(&contact)
+    if let Some(dump) = pbx::registrations() {
+        let b = pbx::binding(&dump, user)
+            .unwrap_or_else(|| panic!("PBX has no registration for {user}:\n{dump}"));
+        println!("[{user}] PBX says:\n{}", b.raw);
+        assert_eq!(b.transport, fs_tag, "{}", b.raw);
+        assert_eq!(
+            b.port,
+            port_of(&contact),
+            "PBX sees our contact port:\n{}",
+            b.raw
         );
     } else {
-        println!("[{user}] ssh/fs_cli not available non-interactively; PBX-side check skipped");
+        println!(
+            "[{user}] PBX CLI not available (PBX_SSH unset or failing); PBX-side check skipped"
+        );
     }
     s
 }
@@ -270,7 +230,7 @@ async fn register_udp_tcp_tls_then_unregister() {
         }
     }
 
-    // OPTIONS to the PBX (FreeSWITCH answers 200).
+    // OPTIONS to the PBX (FreeSWITCH answers 200; Asterisk answers 401, siple retries with credentials, then 200).
     let r = rig
         .stack
         .send_options("it-1003", &format!("sip:{}", rig.env["PBX_HOST"]))
@@ -294,11 +254,14 @@ async fn register_udp_tcp_tls_then_unregister() {
         })
         .await;
     }
-    if let Some(dump) = fs_reg() {
+    if let Some(dump) = pbx::registrations() {
         for u in ["1003", "1004", "1005"] {
-            assert!(fs_block(&dump, u).is_none(), "FS still has {u}:\n{dump}");
+            assert!(
+                pbx::binding(&dump, u).is_none(),
+                "PBX still has {u}:\n{dump}"
+            );
         }
-        println!("FS bindings for 1003-1005 removed after unregister");
+        println!("PBX bindings for 1003-1005 removed after unregister");
     }
     rig.stack.shutdown().await;
 }
@@ -337,12 +300,9 @@ async fn tcp_flow_loss_redials_and_reregisters_with_new_contact_port() {
     .await;
     let port2 = port_of(second.contact.as_deref().unwrap());
     println!("contact port {port1} -> {port2}");
-    if let Some(dump) = fs_reg() {
-        let block = fs_block(&dump, "1004").expect("FS binding");
-        assert!(
-            block.contains(&port2),
-            "FS has the new port {port2}:\n{block}"
-        );
+    if let Some(dump) = pbx::registrations() {
+        let b = pbx::binding(&dump, "1004").expect("PBX binding");
+        assert_eq!(b.port, port2, "PBX has the new port:\n{}", b.raw);
     }
     rig.stack.unregister("it-1004").unwrap();
     wait(&rig.stack, "it-1004", "unregistered", |s| {
@@ -380,7 +340,10 @@ async fn tcp_keepalive_crlf_is_sent_and_ponged() {
                 .iter()
                 .filter(|w| w.0 == "it-ka" && w.1 == WireDirection::Recv && w.3 == b"\r\n")
                 .count();
-            if sent >= 2 && pong >= 1 {
+            // Asterisk (pjsip) does not answer the CRLF keep-alive with a CRLF pong; it only
+            // has to take the keep-alives without dropping the flow.
+            let pong_ok = pong >= 1 || pbx::kind() == pbx::Kind::Asterisk;
+            if sent >= 2 && pong_ok {
                 println!("keep-alives sent={sent} pongs={pong}");
                 break;
             }
