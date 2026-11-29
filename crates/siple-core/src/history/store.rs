@@ -30,6 +30,7 @@ use crate::events::EventLog;
 use crate::state::StateStore;
 
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+type BootClock = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 const DEFAULT_FIRST_TICK: Duration = Duration::from_secs(600);
 const DEFAULT_TICK: Duration = Duration::from_secs(3600);
@@ -57,6 +58,9 @@ pub(crate) struct StoreOptions {
     pub events: Arc<EventLog>,
     #[doc(hidden)]
     pub clock: Clock,
+    /// Monotonic time that includes system sleep.
+    #[doc(hidden)]
+    pub boot: BootClock,
     /// Delay of the first maintenance tick (age prune).
     #[doc(hidden)]
     pub first_tick: Duration,
@@ -72,6 +76,7 @@ impl StoreOptions {
             cfg: cfg.clone(),
             events,
             clock: Arc::new(Utc::now),
+            boot: Arc::new(boot_clock),
             first_tick: DEFAULT_FIRST_TICK,
             tick: DEFAULT_TICK,
         }
@@ -166,20 +171,54 @@ const CLOCK_SLACK_DAYS: i64 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Guard {
     /// No check (test hook).
+    #[cfg_attr(not(test), allow(dead_code))]
     None,
-    /// A config change: skip only when the wall clock stepped backwards.
-    Backward,
-    /// The maintenance tick: before the first tick (the boot clock may still be wrong) any big
-    /// difference skips; later only a backward step does.
-    Tick,
+    /// Skip the age limit when the wall clock moved differently from the boot clock (which
+    /// counts system sleep) by more than a day, in either direction.
+    Check,
 }
 
-/// The (monotonic, wall) pair the drift is measured against; renewed by every guarded prune,
-/// so a jump (or a long system sleep, which the monotonic clock does not count) costs at most
-/// one skipped prune.
+/// A monotonic clock that keeps counting while the system sleeps, so sleeping is not mistaken
+/// for a wall-clock jump. Falls back to a process-local `Instant` where no such clock exists.
+pub(super) fn boot_clock() -> Duration {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    {
+        // Linux: CLOCK_BOOTTIME. macOS: CLOCK_MONOTONIC is mach_continuous_time (counts sleep).
+        #[cfg(target_os = "macos")]
+        const ID: libc::clockid_t = libc::CLOCK_MONOTONIC;
+        #[cfg(not(target_os = "macos"))]
+        const ID: libc::clockid_t = libc::CLOCK_BOOTTIME;
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+        if unsafe { libc::clock_gettime(ID, &mut ts) } == 0 {
+            return Duration::new(
+                ts.tv_sec.max(0) as u64,
+                ts.tv_nsec.clamp(0, 999_999_999) as u32,
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Milliseconds since boot, sleep included.
+        // SAFETY: no arguments, no side effects.
+        return Duration::from_millis(unsafe {
+            windows_sys::Win32::System::SystemInformation::GetTickCount64()
+        });
+    }
+    #[allow(unreachable_code)]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed()
+    }
+}
+
+/// The (boot clock, wall clock) pair the drift is measured against; renewed by every checked
+/// prune, so a jump costs at most one skipped prune.
 struct Anchor {
-    at: (Instant, DateTime<Utc>),
-    ticked: bool,
+    at: (Duration, DateTime<Utc>),
 }
 
 fn key(e: &HistoryEntry) -> (i64, u64) {
@@ -240,6 +279,7 @@ struct Shared {
     path: PathBuf,
     events: Arc<EventLog>,
     clock: Clock,
+    boot: BootClock,
     anchor: Mutex<Anchor>,
     state: Mutex<State>,
 }
@@ -252,6 +292,7 @@ impl Shared {
     /// Cap and age limits. A rewrite, when the file is out of step, is sent on `tx` while the
     /// state lock is held; without `tx` it is returned for the caller (the writer thread) to run.
     fn prune(&self, now: DateTime<Utc>, guard: Guard, tx: Option<&Sender<Op>>) -> Option<Op> {
+        let mut direct_high_water = None;
         let (op, removed) = {
             let mut st = self.lock();
             let mut removed = 0usize;
@@ -263,25 +304,13 @@ impl Shared {
             }
             let skip_age = {
                 let mut a = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
-                let elapsed = chrono::Duration::from_std(a.at.0.elapsed()).unwrap_or_default();
-                let drift = now - (a.at.1 + elapsed);
-                let slack = chrono::Duration::days(CLOCK_SLACK_DAYS);
-                let skip = match guard {
-                    Guard::None => false,
-                    Guard::Backward => drift < -slack,
-                    Guard::Tick => {
-                        if a.ticked {
-                            drift < -slack
-                        } else {
-                            drift.abs() > slack
-                        }
-                    }
-                };
-                if guard != Guard::None {
-                    a.at = (Instant::now(), now);
-                }
-                if guard == Guard::Tick {
-                    a.ticked = true;
+                let boot = (self.boot)();
+                let drift = (now - a.at.1)
+                    - chrono::Duration::from_std(boot.saturating_sub(a.at.0)).unwrap_or_default();
+                let skip =
+                    guard == Guard::Check && drift.abs() > chrono::Duration::days(CLOCK_SLACK_DAYS);
+                if guard == Guard::Check {
+                    a.at = (boot, now);
                 }
                 skip
             };
@@ -300,6 +329,13 @@ impl Shared {
             }
             if removed > 0 {
                 st.changed();
+                // Ids stay unique even if everything expired and the clock is set back later.
+                match tx {
+                    Some(tx) => {
+                        let _ = tx.send(Op::HighWater(st.last_id));
+                    }
+                    None => direct_high_water = Some(st.last_id),
+                }
             }
             let needs = st.file_lines > st.entries.len() || st.dirty;
             let op = match (needs, tx) {
@@ -312,6 +348,10 @@ impl Shared {
             };
             (op, removed)
         };
+        if let Some(id) = direct_high_water {
+            // The writer thread itself is pruning: nothing to queue to.
+            let _ = StateStore::open(&self.dir).set_history_last_id(id);
+        }
         if removed > 0 {
             tracing::info!(count = removed, "call history entries expired");
             self.events.emit(
@@ -440,9 +480,9 @@ impl HistoryStore {
             path,
             events: o.events,
             anchor: Mutex::new(Anchor {
-                at: (Instant::now(), (o.clock)()),
-                ticked: false,
+                at: ((o.boot)(), (o.clock)()),
             }),
+            boot: o.boot,
             clock: o.clock,
             state: Mutex::new(st),
         });
@@ -485,7 +525,7 @@ impl HistoryStore {
             }
         }
         self.shared
-            .prune((self.shared.clock)(), Guard::Backward, Some(&self.tx));
+            .prune((self.shared.clock)(), Guard::Check, Some(&self.tx));
     }
 
     /// Stores an entry (assigning its id); `None` while recording is off.
@@ -761,7 +801,7 @@ impl HistoryStore {
     /// Test hook: the maintenance tick with the clock-jump guard, at a chosen wall time.
     #[cfg(test)]
     pub(crate) fn tick_at(&self, now: DateTime<Utc>) {
-        self.shared.prune(now, Guard::Tick, Some(&self.tx));
+        self.shared.prune(now, Guard::Check, Some(&self.tx));
     }
 
     /// Test hook: queues a rewrite and an append out of order, as a race would.
@@ -900,7 +940,7 @@ impl Writer {
                 Err(RecvTimeoutError::Timeout) => {
                     // Built under the state lock, written here: the sequence number makes
                     // older queued rewrites skip themselves afterwards.
-                    if let Some(op) = self.shared.prune((self.shared.clock)(), Guard::Tick, None) {
+                    if let Some(op) = self.shared.prune((self.shared.clock)(), Guard::Check, None) {
                         self.handle(op);
                     }
                     next = Instant::now() + tick;
@@ -1028,6 +1068,7 @@ mod tests {
         dir: tempfile::TempDir,
         events: Arc<EventLog>,
         now: Arc<Mutex<DateTime<Utc>>>,
+        boot: Arc<Mutex<Duration>>,
     }
 
     impl Rig {
@@ -1036,6 +1077,7 @@ mod tests {
                 dir: tempfile::tempdir().unwrap(),
                 events: Arc::new(EventLog::default()),
                 now: Arc::new(Mutex::new(Utc::now())),
+                boot: Arc::new(Mutex::new(Duration::from_secs(1_000_000))),
             }
         }
 
@@ -1043,6 +1085,8 @@ mod tests {
             let now = self.now.clone();
             let mut o = StoreOptions::new(self.dir.path(), &cfg, self.events.clone());
             o.clock = Arc::new(move || *now.lock().unwrap());
+            let boot = self.boot.clone();
+            o.boot = Arc::new(move || *boot.lock().unwrap());
             o.first_tick = Duration::from_secs(86_400);
             o.tick = Duration::from_secs(86_400);
             HistoryStore::open(o)
@@ -1058,6 +1102,12 @@ mod tests {
 
         fn set_now(&self, t: DateTime<Utc>) {
             *self.now.lock().unwrap() = t;
+        }
+
+        /// Time passes on both clocks (a system sleep counts: the boot clock includes it).
+        fn pass(&self, d: chrono::Duration) {
+            self.set_now(self.now() + d);
+            *self.boot.lock().unwrap() += d.to_std().unwrap();
         }
 
         fn now(&self) -> DateTime<Utc> {
@@ -1282,34 +1332,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn config_change_prunes_at_once_after_a_long_sleep_but_not_after_a_backward_step() {
+    async fn retention_survives_a_forward_clock_jump_but_follows_a_long_sleep() {
         let rig = Rig::new();
         let s = rig.open();
         let t0 = rig.now();
         s.insert(entry(&rig, "1003", "a", HistoryOutcome::Answered))
             .unwrap();
-        // 40 days later by the wall clock (the monotonic clock did not move: a long sleep).
-        rig.set_now(t0 + chrono::Duration::days(40));
+
+        // The user sets the date a year ahead: the boot clock did not move, so nothing is aged
+        // out, by a config change or by a tick; the guard costs one tick.
+        rig.set_now(t0 + chrono::Duration::days(365));
         s.apply_config(&HistoryConfig {
             retention_days: 30,
             ..Default::default()
         });
-        assert_eq!(
-            list_all(&s).len(),
-            0,
-            "lowering retention prunes immediately"
-        );
+        assert_eq!(list_all(&s).len(), 1, "forward jump: age limit skipped");
+        s.tick_at(rig.now() + chrono::Duration::hours(1));
+        // The skipped check renewed the anchor, so the next tick prunes.
+        assert_eq!(list_all(&s).len(), 0);
 
-        // A wall clock far in the past: nothing is aged out.
-        rig.set_now(t0 + chrono::Duration::days(40));
+        // A real 40-day sleep: both clocks advanced, so lowering retention prunes at once.
+        let s = rig.open();
         s.insert(entry(&rig, "1004", "a", HistoryOutcome::Answered))
             .unwrap();
-        rig.set_now(t0 - chrono::Duration::days(10));
+        rig.pass(chrono::Duration::days(40));
+        s.apply_config(&HistoryConfig {
+            retention_days: 30,
+            ..Default::default()
+        });
+        assert_eq!(list_all(&s).len(), 0, "sleep is not a jump");
+
+        // A backward step skips too (and nothing is lost either way).
+        s.apply_config(&HistoryConfig::default());
+        s.insert(entry(&rig, "1005", "a", HistoryOutcome::Answered))
+            .unwrap();
+        rig.set_now(rig.now() - chrono::Duration::days(10));
         s.apply_config(&HistoryConfig {
             retention_days: 5,
             ..Default::default()
         });
         assert_eq!(list_all(&s).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pruning_everything_persists_the_id_high_water() {
+        let rig = Rig::new();
+        let s = rig.open();
+        let a = insert(&rig, &s, "1003", HistoryOutcome::Answered).await;
+        rig.pass(chrono::Duration::days(200));
+        s.apply_config(&HistoryConfig {
+            retention_days: 30,
+            ..Default::default()
+        });
+        assert_eq!(list_all(&s).len(), 0);
+        s.flush(Duration::from_secs(5)).await;
+        assert!(StateStore::open(rig.dir.path()).history_last_id().unwrap() >= a.id);
+        drop(s);
+        rig.set_now(rig.now() - chrono::Duration::days(300));
+        let s = rig.open();
+        let b = s
+            .insert(entry(&rig, "1004", "a", HistoryOutcome::Answered))
+            .unwrap();
+        assert!(b.id > a.id);
+    }
+
+    #[test]
+    fn boot_clock_moves_forward() {
+        let a = boot_clock();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(boot_clock() > a);
     }
 
     #[tokio::test]
