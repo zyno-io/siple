@@ -184,7 +184,7 @@ fn call_history(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAc
             );
             ui.horizontal(|ui| {
                 if small_button(ui, p, "Delete", true).clicked() {
-                    out.push(rpc::history_clear(None));
+                    out.push(rpc::history_clear_all_settings());
                     st.settings.confirm_clear_history = false;
                 }
                 if small_button(ui, p, "Cancel", true).clicked() {

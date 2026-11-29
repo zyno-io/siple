@@ -36,17 +36,26 @@ const MAX_BANNERS: usize = 3;
 const DIAL_MAX_W: f32 = 360.0;
 
 /// Config error and call-waiting banners: pinned above the stage and above the extensions tab.
-pub(super) fn pinned(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>) {
+///
+/// `stage_hidden`: Recent calls or the narrow extensions tab replaces the stage, so the selected
+/// ringing call has no card to answer from and gets a banner like any other waiting call.
+pub(super) fn pinned(
+    ui: &mut egui::Ui,
+    cx: &Cx,
+    st: &mut UiState,
+    stage_hidden: bool,
+    out: &mut Vec<UiAction>,
+) {
     if let Some(err) = &cx.vm.snap.config_error {
         header::config_banner(ui, cx.p, err, out);
     }
-    let selected = cx.selected(st);
+    let selected = cx.selected(st).filter(|_| !stage_hidden);
     banners(ui, cx, st, selected, out);
 }
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>) {
     let p = cx.p;
-    pinned(ui, cx, st, out);
+    pinned(ui, cx, st, false, out);
     let selected = cx.selected(st);
     let Some(c) = selected else {
         idle(ui, cx, st, out);

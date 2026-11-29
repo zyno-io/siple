@@ -5926,17 +5926,125 @@ mod recents_tests {
     }
 
     #[test]
-    fn the_view_is_out_of_the_way_of_settings_and_keeps_incoming_banners() {
-        let mut h = harness(ringing_only(), WIDE);
+    fn a_lone_ringing_call_still_gets_answer_buttons_while_the_view_is_open() {
+        for size in [WIDE, NARROW] {
+            let mut h = harness(ringing_only(), size);
+            h.state_mut().ui.recents.open = true;
+            h.run_steps(2);
+            assert!(
+                h.query_by_label("Incoming on desk-1001").is_some(),
+                "{size:?}"
+            );
+            assert!(h.query_by_label("Search recent calls").is_some());
+            click_first(&mut h, "Answer");
+            assert!(take(&mut h).contains(&UiAction::Answer("c1".into())));
+        }
+        // The narrow extensions tab hides the stage as well.
+        let mut h = harness_ext(ringing_only(), NARROW);
+        h.run_steps(2);
+        assert!(h.query_by_label("Incoming on desk-1001").is_some());
+    }
+
+    #[test]
+    fn a_refresh_with_a_new_call_on_top_never_hands_a_menu_to_another_row() {
+        let calls = recent_calls();
+        let mut h = opened_with_calls(WIDE);
+        h.get_by_label("More actions for Bob Martin")
+            .click_accesskit();
+        h.run_steps(3);
+        assert!(h.query_by_label("Delete from history").is_some());
+        // A new call arrives: the list is refetched and a row appears above Bob's.
+        h.state_mut().snap.history.rev += 1;
+        h.run_steps(2);
+        take(&mut h);
+        let newest = hist(
+            "missed",
+            "inbound",
+            "desk-1001",
+            "sip:2999@pbx.example.test",
+            Some("Zed New"),
+            1,
+            0,
+            json!({}),
+        );
+        let mut fresh = vec![newest];
+        fresh.extend(calls.iter().cloned());
+        answer(&mut h, &fresh, None);
+        assert!(
+            h.query_by_label("Delete from history").is_none(),
+            "the open menu is closed"
+        );
+        h.get_by_label("More actions for Bob Martin")
+            .click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("Delete from history").click_accesskit();
+        h.run_steps(2);
+        let del = only(&requests(&mut h), "history.delete");
+        assert_eq!(del.params, json!({"ids": [calls[1].id]}));
+    }
+
+    #[test]
+    fn a_new_rev_keeps_a_paged_list_as_long_as_it_was() {
+        let mut calls = recent_calls();
+        while calls.len() < 150 {
+            let n = calls.len() as i64;
+            calls.push(hist(
+                "answered",
+                "inbound",
+                "desk-1001",
+                "sip:1003@pbx.example.test",
+                Some("Bob Martin"),
+                100 + n,
+                60,
+                json!({}),
+            ));
+        }
+        let (mut h, _) = open(recents_scenario(), WIDE);
+        answer(&mut h, &calls, Some("1:2"));
+        take(&mut h);
+        h.state_mut().snap.history.rev += 1;
+        h.run_steps(2);
+        let list = only(&requests(&mut h), "history.list");
+        assert_eq!(list.params, json!({"limit": 150}));
+        // A new filter starts over at one page.
+        h.get_by_label("Missed").click_accesskit();
+        h.run_steps(2);
+        let list = only(&requests(&mut h), "history.list");
+        assert_eq!(list.params["limit"], json!(100));
+    }
+
+    #[test]
+    fn the_clear_confirm_keeps_the_scope_it_opened_with() {
+        let mut h = opened_with_calls(WIDE);
+        h.state_mut().ui.recents.account = Some("lab-tls".into());
+        h.run_steps(2);
+        take(&mut h);
+        h.get_by_label("Clear\u{2026}").click_accesskit();
+        h.run_steps(2);
+        // The picker changes while the confirm is open: it is dropped, never widened to "all".
+        h.state_mut().ui.recents.account = None;
+        h.run_steps(2);
+        assert!(h.query_by_label("Delete").is_none());
+        assert!(requests(&mut h).iter().all(|r| r.method != "history.clear"));
+        // The account is removed while the confirm is open: same.
+        let mut h = opened_with_calls(WIDE);
+        h.state_mut().ui.recents.account = Some("lab-tls".into());
+        h.run_steps(2);
+        h.get_by_label("Clear\u{2026}").click_accesskit();
+        h.run_steps(2);
+        h.state_mut().snap.accounts.retain(|a| a.id != "lab-tls");
+        h.run_steps(2);
+        assert!(h.query_by_label("Delete").is_none());
+    }
+
+    #[test]
+    fn the_transfer_shortcut_leaves_the_view_before_opening_the_composer() {
+        let mut h = harness(two_calls(), WIDE);
         h.state_mut().ui.recents.open = true;
         h.run_steps(2);
-        // The call-waiting banner stays above the list.
-        assert!(
-            h.query_all_by_label_contains("Reception desk")
-                .next()
-                .is_some()
-        );
-        assert!(h.query_by_label("Search recent calls").is_some());
+        press(&mut h, MOD_SHIFT, egui::Key::T);
+        assert!(!h.state().ui.recents.open);
+        assert!(h.state().ui.composer.is_some());
     }
 
     // ---- settings -----------------------------------------------------------------------------
@@ -6010,5 +6118,32 @@ mod recents_tests {
         h.run_steps(2);
         let clear = only(&requests(&mut h), "history.clear");
         assert_eq!(clear.params, json!({"all": true}));
+    }
+
+    #[test]
+    fn a_failed_settings_clear_shows_its_error_on_the_settings_page() {
+        let mut h = settings_harness(recents_scenario(), Section::Calls, WIDE);
+        h.get_by_label("Clear call history\u{2026}")
+            .click_accesskit();
+        h.run_steps(2);
+        h.get_by_label("Delete").click_accesskit();
+        h.run_steps(2);
+        let clear = only(&requests(&mut h), "history.clear");
+        assert_eq!(clear.tag, RpcTag::HistoryClearSettings);
+        let snap = h.state().snap.clone();
+        h.state_mut().ui.deliver(
+            RpcReply {
+                tag: RpcTag::HistoryClearSettings,
+                result: Err(crate::ui::rpc::RpcError::new(
+                    "internal",
+                    "disk full",
+                    json!({}),
+                )),
+            },
+            &snap,
+        );
+        h.run_steps(2);
+        assert!(h.query_all_by_label_contains("disk full").next().is_some());
+        assert!(h.state().ui.recents.edit_error.is_none());
     }
 }

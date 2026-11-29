@@ -743,10 +743,10 @@ fn central(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = theme::SP_M;
                             if st.recents.open {
-                                stage::pinned(ui, cx, st, out);
+                                stage::pinned(ui, cx, st, true, out);
                                 recents::show(ui, cx, st, out);
                             } else if ext_tab {
-                                stage::pinned(ui, cx, st, out);
+                                stage::pinned(ui, cx, st, true, out);
                                 blf_panel::show(ui, cx, st, out);
                             } else {
                                 stage::show(ui, cx, st, out);

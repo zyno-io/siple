@@ -24,7 +24,9 @@ use crate::theme::{FS_BODY, FS_MICRO, FS_SMALL, FS_TITLE, Palette, R_MD, SP_S, S
 use crate::widgets::{hairline, icon, icon_fill, panel, soft_button, strong};
 
 /// Entries asked for per page ("Show older" asks for the next one).
-const PAGE: u32 = 100;
+const PAGE: usize = 100;
+/// `history.list` takes at most this many.
+const MAX_PAGE: usize = 500;
 /// The search text is applied this long after the last keystroke.
 const QUERY_DEBOUNCE: f64 = 0.25;
 const ROW_H: f32 = 56.0;
@@ -51,8 +53,8 @@ struct FilterKey {
 
 impl FilterKey {
     /// `history.list` parameters of this filter (and a cursor for "Show older").
-    fn params(&self, cursor: Option<&str>) -> Value {
-        let mut p = json!({ "limit": PAGE });
+    fn params(&self, limit: usize, cursor: Option<&str>) -> Value {
+        let mut p = json!({ "limit": limit });
         match self.chip {
             RecentsChip::All => {}
             RecentsChip::Missed => p["outcome"] = json!(["missed", "refused"]),
@@ -74,6 +76,16 @@ impl FilterKey {
     fn filtered(&self) -> bool {
         !self.query.is_empty() || self.chip != RecentsChip::All || self.account.is_some()
     }
+}
+
+/// What a "Clear…" confirm deletes: one account's calls or all, as asked when it opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearScope {
+    account: Option<String>,
+    /// How many calls go, when known.
+    count: Option<usize>,
+    /// The filter at that time: the confirm is dropped when it changes.
+    filter: FilterKey,
 }
 
 /// State of the view; lives in [`UiState`].
@@ -104,7 +116,10 @@ pub struct RecentsState {
     pub error: Option<String>,
     /// Why the last delete or clear failed or was not saved.
     pub edit_error: Option<String>,
-    pub confirm_clear: bool,
+    /// What the open "Clear…" confirm will delete, fixed when it opened.
+    pub confirm_clear: Option<ClearScope>,
+    /// Popups hold ids of rows that were replaced: close them on the next frame.
+    close_menus: bool,
     /// The view was open in the last frame (detects the opening).
     active: bool,
     /// The `rev` `history.mark_seen` was last asked for (one ask per `rev`).
@@ -127,7 +142,7 @@ impl RecentsState {
             self.edit_error = None;
         } else if !self.open {
             self.active = false;
-            self.confirm_clear = false;
+            self.confirm_clear = None;
         }
     }
 
@@ -159,12 +174,19 @@ impl RecentsState {
         }
         let want = (self.key(), h.rev);
         if self.requested.as_ref() != Some(&want) {
+            // A new `rev` alone keeps as many entries as are loaded; a new filter starts over.
+            let same_filter = self.requested.as_ref().is_some_and(|(k, _)| *k == want.0);
+            let limit = if same_filter {
+                self.entries.len().clamp(PAGE, MAX_PAGE)
+            } else {
+                PAGE
+            };
             self.generation += 1;
             self.loading = true;
             out.push(rpc::history_list(
                 self.generation,
                 false,
-                want.0.params(None),
+                want.0.params(limit, None),
             ));
             self.requested = Some(want);
         }
@@ -184,7 +206,7 @@ impl RecentsState {
         out.push(rpc::history_list(
             self.generation,
             true,
-            key.params(Some(&cursor)),
+            key.params(PAGE, Some(&cursor)),
         ));
     }
 
@@ -210,6 +232,7 @@ impl RecentsState {
                             self.entries.extend(page);
                         } else {
                             self.entries = page;
+                            self.close_menus = true;
                         }
                         self.total = v["total"].as_u64().unwrap_or(0) as usize;
                         self.next_cursor = v["next_cursor"].as_str().map(str::to_string);
@@ -348,6 +371,17 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<U
     // The header may have opened the view after `draw` last looked.
     st.recents.sync_open(&snap.history);
     st.recents.drive(ui, &snap.history, out);
+    if std::mem::take(&mut st.recents.close_menus) {
+        egui::Popup::close_all(ui.ctx());
+    }
+    if st
+        .recents
+        .confirm_clear
+        .as_ref()
+        .is_some_and(|c| c.filter != st.recents.key())
+    {
+        st.recents.confirm_clear = None;
+    }
     title_row(ui, cx, st);
     if !snap.history.enabled {
         off_banner(ui, cx, out);
@@ -356,7 +390,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<U
         message_box(ui, p.err, &e);
     }
     filters(ui, cx, st);
-    if st.recents.confirm_clear {
+    if st.recents.confirm_clear.is_some() {
         confirm_clear(ui, cx, st, out);
     }
     list(ui, cx, st, out);
@@ -390,10 +424,10 @@ fn title_row(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState) {
                 st.recents.open = false;
             }
             if total > 0
-                && !st.recents.confirm_clear
+                && st.recents.confirm_clear.is_none()
                 && small_button(ui, p, "Clear\u{2026}", true).clicked()
             {
-                st.recents.confirm_clear = true;
+                st.recents.confirm_clear = Some(clear_scope(cx, &st.recents));
             }
         });
     });
@@ -497,33 +531,43 @@ fn filters(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState) {
     });
 }
 
+/// The scope of a "Clear…" asked now.
+fn clear_scope(cx: &Cx, rs: &RecentsState) -> ClearScope {
+    let key = rs.key();
+    // The count is only known when nothing but the account narrows the list.
+    let count = match &rs.account {
+        None => Some(cx.vm.snap.history.total),
+        Some(_) if key.query.is_empty() && key.chip == RecentsChip::All => Some(rs.total),
+        Some(_) => None,
+    };
+    ClearScope {
+        account: rs.account.clone(),
+        count,
+        filter: key,
+    }
+}
+
 fn confirm_clear(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>) {
     let p = cx.p;
-    let key = st.recents.key();
-    let account = st.recents.account.clone();
-    // The count is only known when nothing but the account narrows the list.
-    let n = match &account {
-        None => Some(cx.vm.snap.history.total),
-        Some(_) if !key.filtered() || (key.query.is_empty() && key.chip == RecentsChip::All) => {
-            Some(st.recents.total)
-        }
-        Some(_) => None,
+    let Some(scope) = st.recents.confirm_clear.clone() else {
+        return;
     };
     let text = format!(
         "Delete all {}calls{}? This cannot be undone.",
-        n.map_or(String::new(), |n| format!("{n} ")),
-        account
+        scope.count.map_or(String::new(), |n| format!("{n} ")),
+        scope
+            .account
             .as_deref()
             .map_or(String::new(), |a| format!(" of {a}")),
     );
     message_box(ui, p.warn, &text);
     ui.horizontal(|ui| {
         if small_button(ui, p, "Delete", true).clicked() {
-            out.push(rpc::history_clear(account.as_deref()));
-            st.recents.confirm_clear = false;
+            out.push(rpc::history_clear(scope.account.as_deref()));
+            st.recents.confirm_clear = None;
         }
         if small_button(ui, p, "Cancel", true).clicked() {
-            st.recents.confirm_clear = false;
+            st.recents.confirm_clear = None;
         }
     });
 }
@@ -575,7 +619,12 @@ fn list(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>) {
                 if k > 0 {
                     hairline(ui, p);
                 }
-                row(ui, cx, st, e, out);
+                // Ids follow the entry, not its position: a refetch that adds a call on top must
+                // not hand an open menu to the row now at that position.
+                ui.scope_builder(
+                    egui::UiBuilder::new().id_salt(("recents_row", e.id)),
+                    |ui| row(ui, cx, st, e, out),
+                );
             }
         });
         i = end;
@@ -916,7 +965,7 @@ mod tests {
             account: Some("desk".into()),
         };
         assert_eq!(
-            k.params(Some("5:6")),
+            k.params(100, Some("5:6")),
             json!({"limit": 100, "outcome": ["missed", "refused"], "account": "desk",
                    "query": "ann", "cursor": "5:6"})
         );

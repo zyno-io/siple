@@ -42,6 +42,8 @@ pub enum RpcTag {
     HistoryList { generation: u64, append: bool },
     /// `history.delete` / `history.clear`.
     HistoryEdit,
+    /// `history.clear` from Settings (its errors show there).
+    HistoryClearSettings,
     /// `history.mark_seen`.
     HistorySeen,
 }
@@ -178,6 +180,15 @@ pub fn history_clear(account: Option<&str>) -> UiAction {
             Some(a) => json!({ "account": a }),
             None => json!({ "all": true }),
         },
+    })
+}
+
+/// `history.clear` of everything, from Settings.
+pub fn history_clear_all_settings() -> UiAction {
+    UiAction::Rpc(RpcRequest {
+        tag: RpcTag::HistoryClearSettings,
+        method: "history.clear",
+        params: json!({ "all": true }),
     })
 }
 

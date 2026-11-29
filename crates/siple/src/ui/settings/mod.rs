@@ -426,6 +426,13 @@ impl SettingsState {
                 }
             }
             (RpcTag::Instant, Err(e)) => self.edit_failed(&e, false),
+            (RpcTag::HistoryClearSettings, Ok(v)) => {
+                self.notice = (v["persisted"] == serde_json::json!(false)).then(|| {
+                    "Cleared, but the history file could not be updated yet; Siple retries."
+                        .to_string()
+                });
+            }
+            (RpcTag::HistoryClearSettings, Err(e)) => self.notice = Some(e.message),
             (RpcTag::TestAccount(id), Ok(v)) => {
                 self.tests
                     .insert(id, TestRun::Done(rpc::TestResult::from_value(&v)));

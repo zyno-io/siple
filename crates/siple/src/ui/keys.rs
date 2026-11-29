@@ -122,6 +122,8 @@ fn run(ctx: &egui::Context, cx: &Cx, st: &mut UiState, s: Shortcut, out: &mut Ve
         Shortcut::Hold => out.extend(selected.and_then(|c| stage::hold_action(session, c))),
         Shortcut::Transfer => {
             if let Some(c) = selected.filter(|c| stage::can_transfer(session, c)) {
+                // The composer is on the stage, which Recent calls replaces.
+                st.recents.open = false;
                 stage::open_composer(st, c);
                 // The composer's field takes the keyboard; Enter must not reach the dial field.
                 ctx.memory_mut(|m| {
