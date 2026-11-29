@@ -7,8 +7,8 @@ use siple_sip::{CallDirection, CallInfo, CallState, EndCause, TransferPhase, Tra
 
 use super::transfer;
 use super::{
-    Composer, Cx, UiAction, UiState, combo_icon, display_name, header, session_for, state_tone,
-    visible_session,
+    Composer, Cx, UiAction, UiState, combo_icon, display_name, header, session_for, short_uri,
+    state_tone, visible_session,
 };
 use crate::snapshot::{
     RegClass, call_elapsed_secs, call_state_label, end_failure, format_duration, reg_class,
@@ -281,7 +281,15 @@ fn banner(
     out: &mut Vec<UiAction>,
 ) {
     let p = cx.p;
-    let border = Stroke::new(if cx.blink { 2.0 } else { 1.0 }, p.ring.led);
+    // Pulse the color, not the width: a wider stroke grows the frame and shifts the layout.
+    let border = Stroke::new(
+        2.0,
+        if cx.blink {
+            p.ring.led
+        } else {
+            p.ring.led.gamma_multiply(0.35)
+        },
+    );
     egui::Frame::new()
         .fill(p.ring.soft)
         .stroke(border)
@@ -301,11 +309,11 @@ fn banner(
             // Name and address read as one block, like the line card's.
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(egui::Label::new(strong(display_name(c), 17.0).color(p.text)).truncate());
-                if display_name(c) != c.remote_uri {
-                    ui.add(
-                        egui::Label::new(mono(&c.remote_uri, FS_MONO).color(p.muted)).truncate(),
-                    );
+                let who = display_name(c);
+                let addr = short_uri(&c.remote_uri);
+                ui.add(egui::Label::new(strong(who.as_ref(), 17.0).color(p.text)).truncate());
+                if who != addr {
+                    ui.add(egui::Label::new(mono(addr, FS_MONO).color(p.muted)).truncate());
                 }
             });
             incoming_buttons(ui, cx, st, c, current, out);
@@ -456,7 +464,7 @@ fn line_card_body(
             egui::vec2(name_w, 30.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.add(egui::Label::new(strong(who, FS_DISPLAY).color(p.text)).truncate());
+                ui.add(egui::Label::new(strong(who.as_ref(), FS_DISPLAY).color(p.text)).truncate());
             },
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -473,8 +481,9 @@ fn line_card_body(
             );
         });
     });
-    if who != c.remote_uri {
-        ui.add(egui::Label::new(mono(&c.remote_uri, FS_MONO).color(p.muted)).truncate());
+    let addr = short_uri(&c.remote_uri);
+    if who != addr {
+        ui.add(egui::Label::new(mono(addr, FS_MONO).color(p.muted)).truncate());
     }
     media_chips(ui, cx, c, ended);
     if ended {
