@@ -42,8 +42,8 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<U
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Right to left: the extensions chevron sits at the far right, above the panel it toggles.
             ext_toggle(ui, cx, st);
-            recents_toggle(ui, cx, st);
             settings_button(ui, cx, st);
+            recents_toggle(ui, cx, st);
             voicemail(ui, cx);
             update_pill(ui, cx, st, out);
         });

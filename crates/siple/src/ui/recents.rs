@@ -29,7 +29,7 @@ const PAGE: u32 = 100;
 const QUERY_DEBOUNCE: f64 = 0.25;
 const ROW_H: f32 = 56.0;
 const GLYPH_W: f32 = 26.0;
-const TIME_W: f32 = 42.0;
+const TIME_W: f32 = 52.0;
 
 /// Filter chips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -774,15 +774,31 @@ fn row(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, e: &HistoryEntry, out: &mut
                         .color(p.text),
                 );
                 if e.answered_at.is_some() {
-                    ui.label(
-                        RichText::new(format_duration(e.talk_secs()))
-                            .size(FS_MICRO)
-                            .color(p.muted),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(talk_label(e.talk_secs()))
+                                .size(FS_MICRO)
+                                .color(p.muted),
+                        )
+                        .extend(),
                     );
                 }
             },
         );
     });
+}
+
+/// Talk time under the clock time: `45s`, `3m 21s`, `1h 02m`, so it never reads as a time of day.
+fn talk_label(secs: i64) -> String {
+    let secs = secs.max(0);
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m}m {s:02}s")
+    } else {
+        format!("{s}s")
+    }
 }
 
 /// Calls `e` back on `account` (default: the entry's own). When that account is gone or
@@ -904,5 +920,17 @@ mod tests {
             json!({"limit": 100, "outcome": ["missed", "refused"], "account": "desk",
                    "query": "ann", "cursor": "5:6"})
         );
+    }
+}
+
+#[cfg(test)]
+mod talk_label_tests {
+    #[test]
+    fn talk_label_reads_as_a_duration() {
+        assert_eq!(super::talk_label(0), "0s");
+        assert_eq!(super::talk_label(45), "45s");
+        assert_eq!(super::talk_label(201), "3m 21s");
+        assert_eq!(super::talk_label(725), "12m 05s");
+        assert_eq!(super::talk_label(3720), "1h 02m");
     }
 }
