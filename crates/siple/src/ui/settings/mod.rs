@@ -115,6 +115,8 @@ pub struct SettingsState {
     pub add: Option<super::draft::DraftForm>,
     pub add_errors: Vec<(String, String)>,
     pub confirm_remove: Option<String>,
+    /// "Clear call history…" is waiting for its confirmation (Calls).
+    pub confirm_clear_history: bool,
     /// Calls queued for the next frame (password storage, the edit after a keychain write).
     pub outbox: Vec<UiAction>,
     /// The Apply in flight.
@@ -612,7 +614,7 @@ fn content(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>
     ui.add_enabled_ui(!locked, |ui| match section {
         Section::Accounts => accounts::show(ui, cx, st, out),
         Section::Audio => audio_page::show(ui, cx, st, out),
-        Section::Calls => pages::calls(ui, cx, out),
+        Section::Calls => pages::calls(ui, cx, st, out),
         Section::Extensions => extensions::show(ui, cx, st, out),
         Section::Shortcuts => pages::shortcuts(ui, cx),
         Section::Appearance => pages::appearance(ui, cx, out),

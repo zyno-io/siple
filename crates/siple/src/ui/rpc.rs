@@ -37,6 +37,13 @@ pub enum RpcTag {
     InstallUpdate,
     /// `app.cancel_update`.
     CancelUpdate,
+    /// `history.list` of the Recent calls view: `generation` is the filter generation it was asked
+    /// for (a reply of an older one is dropped); `append` = "Show older" (a cursor page).
+    HistoryList { generation: u64, append: bool },
+    /// `history.delete` / `history.clear`.
+    HistoryEdit,
+    /// `history.mark_seen`.
+    HistorySeen,
 }
 
 /// A call to a control-API method.
@@ -142,6 +149,45 @@ pub fn set_section(section: &str, key: &str, value: EditValue) -> UiAction {
             value,
         }],
     )
+}
+
+/// `history.list` (newest first) with the filters of the Recent calls view.
+pub fn history_list(generation: u64, append: bool, params: Value) -> UiAction {
+    UiAction::Rpc(RpcRequest {
+        tag: RpcTag::HistoryList { generation, append },
+        method: "history.list",
+        params,
+    })
+}
+
+/// `history.delete`.
+pub fn history_delete(ids: &[u64]) -> UiAction {
+    UiAction::Rpc(RpcRequest {
+        tag: RpcTag::HistoryEdit,
+        method: "history.delete",
+        params: json!({ "ids": ids }),
+    })
+}
+
+/// `history.clear` of one account's calls, or of every call (`None`).
+pub fn history_clear(account: Option<&str>) -> UiAction {
+    UiAction::Rpc(RpcRequest {
+        tag: RpcTag::HistoryEdit,
+        method: "history.clear",
+        params: match account {
+            Some(a) => json!({ "account": a }),
+            None => json!({ "all": true }),
+        },
+    })
+}
+
+/// `history.mark_seen`: everything up to the newest entry.
+pub fn history_mark_seen() -> UiAction {
+    UiAction::Rpc(RpcRequest {
+        tag: RpcTag::HistorySeen,
+        method: "history.mark_seen",
+        params: json!({}),
+    })
 }
 
 /// `app.check_updates`.

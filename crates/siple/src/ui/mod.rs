@@ -22,6 +22,9 @@ pub(crate) mod form;
 mod header;
 mod keys;
 mod rail;
+mod recents;
+#[cfg(test)]
+pub(crate) use recents::RecentsChip;
 pub(crate) mod rpc;
 pub(crate) mod settings;
 mod setup_link;
@@ -35,7 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke};
 use siple_core::config::BlfView;
 use siple_core::state::PartialSelection;
@@ -61,6 +64,8 @@ pub struct ViewModel<'a> {
     pub snap: &'a Snapshot,
     /// Clock for call timers and the ended-call linger.
     pub now: DateTime<Utc>,
+    /// Time zone of the clock times in Recent calls (fixed in tests).
+    pub tz: Tz,
     pub config_path: &'a Path,
     /// A log directory exists (shows "Open logs").
     pub has_log_dir: bool,
@@ -68,6 +73,30 @@ pub struct ViewModel<'a> {
     pub notice: Option<&'a Notice>,
     /// Microphone level and echo-test progress (meters).
     pub live: LiveAudio,
+}
+
+/// The time zone clock times are shown in: the computer's, or a fixed offset (tests, so a
+/// rendered time does not depend on where they run).
+#[derive(Debug, Clone, Copy)]
+pub enum Tz {
+    Local,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Fixed(chrono::FixedOffset),
+}
+
+impl Tz {
+    /// `t` as a wall-clock time in this zone.
+    pub fn naive(self, t: DateTime<Utc>) -> NaiveDateTime {
+        match self {
+            Tz::Local => t.with_timezone(&chrono::Local).naive_local(),
+            Tz::Fixed(o) => t.with_timezone(&o).naive_local(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn utc() -> Self {
+        Tz::Fixed(chrono::FixedOffset::east_opt(0).expect("zero offset"))
+    }
 }
 
 /// Live audio readings, taken every frame while a meter is on screen.
@@ -179,6 +208,8 @@ pub struct UiState {
 
     /// Smoothed microphone level of the meter, dBFS.
     pub meter_db: f32,
+    /// The Recent calls view.
+    pub recents: recents::RecentsState,
     /// The Settings page.
     pub settings: settings::SettingsState,
     /// The first-run wizard.
@@ -427,6 +458,7 @@ impl UiState {
             T::TestDraft | T::WizardAdd => self.wizard.on_reply(reply),
             T::Echo if self.wizard.on_audio_step() => self.wizard.on_reply(reply),
             T::SetPassword(_) if self.wizard.adding() => self.wizard.on_reply(reply),
+            T::HistoryList { .. } | T::HistoryEdit | T::HistorySeen => self.recents.on_reply(reply),
             T::InstallUpdate | T::CancelUpdate => {
                 self.update_error = reply.result.err().map(|e| match e.reason() {
                     Some("install_not_possible") => crate::snapshot::install_reason_text(
@@ -443,7 +475,7 @@ impl UiState {
 
     /// A control-API call is in flight (the live wrapper keeps repainting to see its reply).
     pub fn busy(&self) -> bool {
-        self.settings.busy() || self.wizard.busy()
+        self.settings.busy() || self.wizard.busy() || self.recents.loading
     }
 
     /// Whether a live level meter is on screen (the live wrapper then samples it every frame).
@@ -471,6 +503,7 @@ impl UiState {
                 if c.direction == CallDirection::Outbound && c.state != CallState::Ended {
                     self.selected_line = Some(c.id.clone());
                     self.new_call_open = false;
+                    self.recents.open = false;
                 }
             }
             // An answered waiting call takes the stage too.
@@ -478,6 +511,7 @@ impl UiState {
                 && c.state == CallState::Active
             {
                 self.selected_line = Some(c.id.clone());
+                self.recents.open = false;
             }
             self.call_states.insert(c.id.clone(), c.state);
         }
@@ -614,6 +648,7 @@ pub fn draw(ui: &mut egui::Ui, vm: &ViewModel, st: &mut UiState) -> Vec<UiAction
         reduce_motion,
     };
 
+    st.recents.sync_open(&vm.snap.history);
     st.ext_shown = cx.panel_state(st);
     if settings::route(ui, &cx, st, &mut out) {
         return out;
@@ -707,7 +742,10 @@ fn central(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>
                         .inner_margin(Margin::same(SP_L as i8))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = theme::SP_M;
-                            if ext_tab {
+                            if st.recents.open {
+                                stage::pinned(ui, cx, st, out);
+                                recents::show(ui, cx, st, out);
+                            } else if ext_tab {
                                 stage::pinned(ui, cx, st, out);
                                 blf_panel::show(ui, cx, st, out);
                             } else {
@@ -991,6 +1029,7 @@ impl eframe::App for PhoneUi {
         let vm = ViewModel {
             snap: &snap,
             now: Utc::now(),
+            tz: Tz::Local,
             config_path: &self.shared.config_path,
             has_log_dir: self.shared.log_dir.is_some(),
             notice: notice.as_ref(),

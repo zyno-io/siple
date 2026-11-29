@@ -279,6 +279,43 @@ pub(crate) fn int_row(
     (done && v != value).then_some(v)
 }
 
+/// Drop-down row over `(value, label)` integer presets. A current value that is not a preset
+/// (set in the file) is shown as `N (set in the file)`. `Some(value)` when another one is picked.
+pub(crate) fn int_choice_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    current: i64,
+    options: &[(i64, &str)],
+    err: Option<&str>,
+) -> Option<i64> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let l = label_cell(ui, p, label);
+        let shown = options.iter().find(|(v, _)| *v == current).map_or_else(
+            || format!("{current} (set in the file)"),
+            |(_, t)| t.to_string(),
+        );
+        let r = egui::ComboBox::from_id_salt(("int_choice", label))
+            .width(ui.available_width().min(260.0))
+            .icon(combo_icon)
+            .selected_text(RichText::new(shown).color(p.text))
+            .show_ui(ui, |ui| {
+                for (v, t) in options {
+                    if ui.selectable_label(*v == current, *t).clicked() {
+                        picked = Some(*v);
+                    }
+                }
+            });
+        let _ = r.response.labelled_by(l.id);
+    });
+    if let Some(e) = err {
+        error_line(ui, p, e);
+    }
+    picked.filter(|v| *v != current)
+}
+
 /// A read-only row: label and a (monospace-free) value.
 pub(crate) fn info_row(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
     ui.horizontal(|ui| {

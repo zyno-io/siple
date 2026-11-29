@@ -62,6 +62,8 @@ pub struct Snapshot {
     pub update: siple_core::update::UpdateStatus,
     /// The release version the user skipped in the update pill.
     pub update_skipped: Option<String>,
+    /// Call history counters (the Recent calls view fetches its list on demand).
+    pub history: siple_core::history::HistorySummary,
 }
 
 /// An update the header offers.
@@ -354,6 +356,7 @@ pub fn capture(app: &App, devices: DeviceList, with_logs: bool) -> Snapshot {
         logs,
         update: app.update_status(),
         update_skipped: app.skipped_update(),
+        history: app.history_summary(),
     }
 }
 
@@ -407,10 +410,11 @@ fn change_key(snap: &Snapshot) -> String {
         logs,
         update,
         update_skipped,
+        history,
     } = snap;
     format!(
         "{accounts:?}{blf:?}{calls:?}{:?}{transfers:?}{active_line:?}{devices:?}{effective:?}{audio:?}\
-         {mic:?}{config_error:?}{ui:?}{:p}{config_hash}{config_unparsable}{logs:?}{update:?}{update_skipped:?}",
+         {mic:?}{config_error:?}{ui:?}{:p}{config_hash}{config_unparsable}{logs:?}{update:?}{update_skipped:?}{history:?}",
         // Sorted: a HashMap's order is not stable between calls.
         agent_capture
             .iter()
