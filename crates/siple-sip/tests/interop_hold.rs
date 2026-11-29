@@ -2,7 +2,6 @@
 //! `SIPLE_INTEROP=1`. Uses users 1012 and 1013 only.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,21 +12,11 @@ use siple_sip::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 fn enabled() -> bool {
     std::env::var("SIPLE_INTEROP").is_ok_and(|v| v == "1")
-}
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
 }
 
 /// Prints the SIP trace when `SIPLE_WIRE=1` (accounts then have `sip_trace` on).
@@ -65,44 +54,6 @@ fn account(env: &HashMap<String, String>, user: &str, srtp: SrtpPolicy) -> Accou
     }
 }
 
-/// Hangs up every PBX channel if the test panics, so a failed run doesn't leave calls (and
-/// their RTP streams) running on the shared test PBX.
-struct HangupOnPanic;
-
-impl Drop for HangupOnPanic {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let _ = Command::new("ssh")
-                .args([
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=5",
-                    pbx_env().get("PBX_SSH").map_or("", String::as_str),
-                    "docker exec siple-fs fs_cli -x 'hupall NORMAL_CLEARING'",
-                ])
-                .output();
-        }
-    }
-}
-
-fn fs_channels() -> Option<String> {
-    let out = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            pbx_env().get("PBX_SSH").map_or("", String::as_str),
-            "docker exec siple-fs fs_cli -x 'show channels'",
-        ])
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 struct Rig {
     stack: SipStack,
     events: UnboundedReceiver<SipEvent>,
@@ -116,7 +67,7 @@ impl Rig {
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer()
             .try_init();
-        let env = pbx_env();
+        let env = pbx::env();
         let (tx, events) = unbounded_channel();
         let stack = SipStack::new(SipStackOptions {
             user_agent_default: "Siple-interop/0".into(),
@@ -208,13 +159,9 @@ impl Rig {
 }
 
 async fn check_clean() {
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    match fs_channels() {
-        Some(out) => {
-            println!("fs show channels: {}", out.trim());
-            assert!(out.contains("0 total"), "channels left: {out}");
-        }
-        None => println!("ssh to the PBX is not usable; channel check skipped"),
+    match pbx::channels_drained(Duration::from_secs(15)) {
+        Some(drained) => assert!(drained, "channels left on the PBX"),
+        None => println!("PBX CLI not available (PBX_SSH unset or failing); channel check skipped"),
     }
 }
 
@@ -226,7 +173,7 @@ async fn hold_against_freeswitch_tone() {
         eprintln!("skipped (set SIPLE_INTEROP=1)");
         return;
     }
-    let _hangup_guard = HangupOnPanic;
+    let _hangup_guard = pbx::HangupOnPanic;
     let mut r = Rig::new(&[("1012", SrtpPolicy::Optional)]).await;
     let c = r
         .stack
@@ -274,7 +221,7 @@ async fn pbx_relays_hold_between_two_of_ours() {
         eprintln!("skipped (set SIPLE_INTEROP=1)");
         return;
     }
-    let _hangup_guard = HangupOnPanic;
+    let _hangup_guard = pbx::HangupOnPanic;
     let mut r = Rig::new(&[("1012", SrtpPolicy::Off), ("1013", SrtpPolicy::Off)]).await;
     let c12 = r
         .stack

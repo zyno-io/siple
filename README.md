@@ -266,8 +266,9 @@ cargo deny check
 
 On Linux and Windows add `-- --skip visual_tests`: the GUI snapshot images were rendered on macOS (Metal).
 
-**Interop tests** run against a PBX you operate and are skipped unless `SIPLE_INTEROP=1`. Credentials are read from
-`tests/interop/pbx.env` (git-ignored, not provided). They exercise registration, calls, hold, SRTP, transfers, BLF and MWI:
+**Interop tests** run against a PBX and are skipped unless `SIPLE_INTEROP=1`. CI runs them against FreeSWITCH and
+Asterisk containers defined in `tests/interop/` (locally: `tests/interop/run.sh freeswitch` on a Linux host with docker);
+to use your own PBX, put its credentials in `tests/interop/pbx.env` (git-ignored). They exercise registration, calls, hold, SRTP, transfers, BLF and MWI:
 
 ```sh
 SIPLE_INTEROP=1 cargo test -p siple-sip -p siple-core --test '*interop*' -- --test-threads=1

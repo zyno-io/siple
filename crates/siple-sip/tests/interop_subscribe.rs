@@ -20,25 +20,15 @@ use siple_sip::{
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 fn enabled() -> bool {
     std::env::var("SIPLE_INTEROP").is_ok_and(|v| v == "1")
 }
 
 fn vm_enabled() -> bool {
     std::env::var("SIPLE_INTEROP_VM").is_ok_and(|v| v == "1")
-}
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
 }
 
 fn account(env: &HashMap<String, String>, user: &str) -> AccountConfig {
@@ -320,7 +310,7 @@ async fn blf_and_mwi_against_freeswitch() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_test_writer()
         .try_init();
-    let env = pbx_env();
+    let env = pbx::env();
     let (tx, events) = unbounded_channel();
     let stack = SipStack::new(SipStackOptions {
         user_agent_default: "Siple-interop/0".into(),
@@ -434,27 +424,42 @@ async fn blf_and_mwi_against_freeswitch() {
         .unwrap();
     r.call_state(&c, CallState::Active).await;
     r.blf("1018", BlfState::Busy).await;
-    r.stack.hold(&inc).await.unwrap();
-    r.blf("1018", BlfState::Held).await;
+    // 1019's call turning active makes the stack (all three accounts share it) auto-hold this
+    // line too, so our explicit hold can lose that race ("re-INVITE already in progress"). Either
+    // way the line ends up held, which is what the lamp check below needs.
+    if let Err(e) = r.stack.hold(&inc).await {
+        println!("explicit hold lost the race with the auto-hold: {e}");
+        r.call_state(&inc, CallState::Held).await;
+    }
+    // FreeSWITCH flags the holder's own dialog; Asterisk's chan_pjsip marks the held party's device
+    // ONHOLD, so there the lamp of 1019 (held by 1018) turns Held and 1018 stays Busy.
+    let held_uri = match pbx::kind() {
+        pbx::Kind::Asterisk => "1019",
+        pbx::Kind::FreeSwitch => "1018",
+    };
+    r.blf(held_uri, BlfState::Held).await;
     let held = r
         .stack
         .blf_status(None)
         .into_iter()
-        .find(|b| b.uri == "1018")
+        .find(|b| b.uri == held_uri)
         .unwrap();
     println!(
-        "1018 while holding: {} dialogs={:?}",
+        "{held_uri} while 1018 holds: {} dialogs={:?}",
         held.state.name(),
         held.dialogs
     );
     r.stack.unhold(&inc).await.unwrap();
     r.blf("1018", BlfState::Busy).await;
+    if pbx::kind() == pbx::Kind::Asterisk {
+        r.blf("1019", BlfState::Busy).await;
+    }
     r.stack.hangup(&c).await.unwrap();
     r.call_state(&c, CallState::Ended).await;
     r.blf("1018", BlfState::Idle).await;
     r.blf("1019", BlfState::Idle).await;
 
-    // 4) Voicemail for 1017: 1019 calls 1017, 1017 declines (FS' stock dialplan continues to
+    // 4) Voicemail for 1017: 1019 calls 1017, 1017 declines (the PBX dialplan continues to
     //    voicemail on any bridge failure), 1019 stays on the line with a tone.
     if vm_enabled() {
         println!("== voicemail for 1017");

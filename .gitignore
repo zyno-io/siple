@@ -48,3 +48,5 @@ __pycache__/
 /packaging/flatpak/cargo-sources.json
 /packaging/flatpak/THIRD-PARTY-NOTICES.html
 .flatpak-builder/
+/tests/interop/fixture.*.env
+/tests/interop/logs-*/

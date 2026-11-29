@@ -10,23 +10,13 @@ use serde_json::{Value, json};
 use siple_core::control::client::ControlClient;
 use siple_core::{App, AppOptions, LoggingMode};
 
+#[path = "../../../tests/interop/pbx.rs"]
+mod pbx;
+
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn enabled() -> bool {
     std::env::var("SIPLE_INTEROP").is_ok_and(|v| v == "1")
-}
-
-fn pbx_env() -> HashMap<String, String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/interop/pbx.env");
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            l.split_once('=')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        })
-        .collect()
 }
 
 fn account(env: &HashMap<String, String>, user: &str, source: &str, extra: &str) -> String {
@@ -196,7 +186,8 @@ async fn pbx_blind_transfer_to_tone_extension() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let env = pbx_env();
+    let _hangup_guard = pbx::HangupOnPanic;
+    let env = pbx::env();
     let cfg = format!(
         "{}{}",
         account(&env, "1014", "tone:1200", ""),
@@ -266,7 +257,8 @@ async fn pbx_attended_transfer_bridges_the_other_two() {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let env = pbx_env();
+    let _hangup_guard = pbx::HangupOnPanic;
+    let env = pbx::env();
     let cfg = format!(
         "{}{}{}",
         account(&env, "1014", "tone:1200", ""),
