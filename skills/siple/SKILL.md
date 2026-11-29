@@ -106,6 +106,7 @@ siple-cli ctl call.wait_for "{\"call_id\":\"$call\",\"state\":\"active\",\"since
 | Speak / listen | `call.say {call_id, text, wait: true}` then `call.listen {call_id, since_rx_ms}` (needs `[speech]` commands in config) |
 | Extension status | `blf.list` (or `accounts[].blf` in `status`); call one with `blf.dial` |
 | Pick up a ringing extension | `call.pickup` |
+| Who called? Calls I missed | `history.list {outcome: ["missed","refused"]}`; call back with `call.dial {account, target: callback}` |
 | Test an account | `account.test {account}` |
 | Change settings | `config.edit` (typed edits; comments in config.toml are kept), e.g. `move_account {id, index}` |
 | Set a password | `account.set_password {account, password}` (never put passwords in `config.edit` output you show) |

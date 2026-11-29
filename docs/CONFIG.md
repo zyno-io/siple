@@ -31,7 +31,7 @@ The AppImage uses the Linux default. `status.build.channel` (`direct`, `appimage
 edition runs.
 
 To use another file, pass `--config PATH` (any binary or subcommand) or set `SIPLE_CONFIG`. The lock file, `runtime.json`,
-`state.toml`, the control socket and the logs live next to the config file, so each config folder is its own instance.
+`state.toml`, `history.jsonl` (the call history), the control socket and the logs live next to the config file, so each config folder is its own instance.
 Relative paths in the config (TLS files, `file:` and `record:` audio, `log_dir`) are relative to that folder.
 
 <details>
@@ -183,6 +183,46 @@ Behavior shared by all accounts.
 Use `hold_scope = "account"` for automation, or for two local accounts that call each other. Auto-hold skips calls that use no
 audio device and the other leg of a call between two local accounts. A transfer with no result after 32 seconds is never
 resumed automatically. An explicit `call.activate`, or `call.answer` with `mode = "hold_others"`, ignores `auto_hold`.
+
+## `[history]`
+
+Call history: one entry per finished call, kept on this computer in `history.jsonl` next to `config.toml` (mode 0600 on macOS
+and Linux; on Windows the file inherits the folder's access rights). All keys are hot.
+
+| Key | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Record calls that end from now on. Turning it off never deletes stored calls. |
+| `retention_days` | `90` | Forget calls older than this many days. `0` = no age limit (`max_entries` still applies). 0 to 3650. |
+| `max_entries` | `2000` | Keep at most this many calls; the oldest go first. 10 to 50000. |
+
+Lowering a limit deletes the older calls at once. Age is checked about ten minutes after start and then hourly, and skipped when
+the system clock jumped during the run. The file is plain JSON Lines (about 450 bytes per call); edit it only while Siple is
+stopped.
+
+**What is recorded.** Every call that existed: answered, missed, declined, busy, no answer, cancelled and failed. Also incoming
+calls refused for do-not-disturb or the line limit (`refused`). Not recorded: a `call.dial` that failed before a call was created
+(bad address, transport down), and protocol refusals such as a bad SDP offer or a 420/422 (scanner noise). A call is recorded when
+it ends, so a crash or kill mid-call loses that one call. A quit is orderly: calls that were ringing are recorded as missed.
+
+| Outcome | Meaning |
+|---|---|
+| `answered` | Answered; whoever hung up. `talk_secs` is the conversation time. |
+| `transferred` | Answered, then handed over by a transfer (`transferred_to` says where) or replaced. |
+| `missed` | Incoming, rang, not answered. |
+| `refused` | Incoming, refused without ringing: `dnd` or `max_calls`. Counts as missed. |
+| `declined` | We declined an incoming call, or the other side declined ours (603). |
+| `answered_elsewhere` | Another device answered (ring group). Not counted as missed. |
+| `busy` | Our call met a busy line (486, 600). |
+| `no_answer` | Our call rang and nobody answered. |
+| `cancelled` | We hung up our call before it was answered. |
+| `failed` | Our call failed; the problem kind says why. |
+
+Transfer legs are separate entries (`via`: `consult`, `refer`, `replaces`). An account that is later renamed or removed keeps
+its old id in old entries.
+
+**Privacy.** Numbers and names are stored in the clear. Exclude `history.jsonl` from dotfile sync and backups if that matters;
+OS backups may keep old copies. Deleting a call (or `history.clear`) rewrites the file before the call returns. On an automation
+profile set `enabled = false`: calls made through the API are recorded too.
 
 ## `[ui]`
 

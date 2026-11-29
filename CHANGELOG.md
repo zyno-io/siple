@@ -1,6 +1,12 @@
 <!-- siple-rename: keep (this file documents the legacy ZynoPhone names on purpose) -->
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Call history in the engine: every finished call (and every incoming call refused for do-not-disturb or the line limit) is kept in `history.jsonl` next to `config.toml`, controlled by the new hot `[history]` section (`enabled`, `retention_days`, `max_entries`), with the control methods `history.list`, `history.delete`, `history.clear` and `history.mark_seen` and the events `history.added`, `history.removed` and `history.seen`. The `call.rejected` event also carries `from_display`.
+
 ## 0.2.11 (2026-11-28)
 
 ### Changed

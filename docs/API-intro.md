@@ -154,7 +154,7 @@ Two ways to consume them:
 | `call.reconnected` | account, call | `{call_id}`: the peer accepted the re-INVITE; the call runs on the new path (hold direction and SRTP keys kept) |
 | `call.media` | account, call | negotiated media: `{codec, pt, clock_rate, ptime_ms, srtp_suite, remote_rtp, rfc4733, rtcp_mux}` |
 | `call.dtmf` | account, call | `{digit, duration_ms, via: rfc4733\|info\|inband}` (digits we **received**) |
-| `call.rejected` | account, call? | `{from, code, reason}`: an inbound call we rejected (`reason:"dnd"`, busy, ...) |
+| `call.rejected` | account, call? | `{from, from_display, code, reason}`: an inbound call we rejected (`reason:"dnd"`, busy, ...); `from_display` is the caller's name when the From header had one |
 | `call.refer_received` | account, call | `{refer_to, referred_by, replaces}`: remote asked us to transfer |
 | `call.transfer_progress` | account, call | `{code, reason, final}`: NOTIFY sipfrag progress of a transfer we started (100, 180, ..., final 2xx or failure) |
 | `transfer.session` | account, call (the original) | `{session}`: a transfer session changed phase or any other field (see *Transfer sessions*) |
@@ -163,6 +163,9 @@ Two ways to consume them:
 | `call.record_finished` | account, call | `{path}` (WAV closed) |
 | `call.play_finished` | account, call | `{play_id, reason, played_ms, rx_ms, barge_in_rx_ms?}` (`barge_in_rx_ms` only for `barge_in`: where the interruption began): one per `call.play`/`call.say` (see *Audio for agents*) |
 | `call.stream` | account, call | `{stream_id, state: open\|closed, rx, tx, sample_rate, encoding, reason? (closed only)}`: a `call.stream` attached or ended |
+| `history.added` | account, call | the new call-history entry, same shape as in `history.list` (see *Call history*) |
+| `history.removed` | account? | `{reason: delete\|clear\|retention, count, ids? (delete), account?, before? (clear)}` |
+| `history.seen` | | `{seen_through, unseen_missed}`: the missed-call marker moved |
 | `config.applied` | | `{summary:[...], source}`: a config change was applied |
 | `config.error` | | `{path, stage: load\|apply, errors:[...]}`: rejected / partly failed; the last good config stays |
 | `audio.devices_changed` | | the new audio device state (same shape as `audio.devices`) |
@@ -189,6 +192,35 @@ the call was retried once with plain RTP.
 agent request, the app shows a badge on the call (and on its line in the rail), a banner under the header on every
 screen, and a line in the tray menu and tooltip: "Agent listening", "Agent transcribing" or, for a recording, "Recording"
 (the recording may come from the user's own config, so the label does not say "Agent").
+
+## Call history
+
+Every finished call becomes one entry in `history.jsonl` next to `config.toml` (see `[history]` in CONFIG.md for the file, the
+limits and privacy). `history.list` reads it newest first; `history.delete`, `history.clear` and `history.mark_seen` change it.
+Automation calls are recorded too: set `[history] enabled = false` on automation profiles.
+
+| `outcome` | Meaning |
+|---|---|
+| `answered`, `transferred` | Answered (and then handed over by a transfer, with `transferred_to`) |
+| `missed`, `refused` | Incoming calls you did not get: not answered, or refused for DND / the line limit (`refused: dnd\|max_calls`) |
+| `declined`, `answered_elsewhere` | We declined it, or the other side declined ours; another device took it |
+| `busy`, `no_answer`, `cancelled`, `failed` | Outbound calls that did not connect (`end.problem` says why for `failed`) |
+
+- **Ordering.** The entry is stored before the call's `call.state` ended event is logged, and `history.added` follows that
+  event with the same `call_id`. After you see `call.state` ended, `history.list` already has the entry. `call.wait_for` can
+  return a moment earlier, so wait for `history.added` instead.
+- **Entries.** `callback` is what to pass as `call.dial`'s `target` (on the same account) to call back; `null` when the number
+  was withheld. `sip_call_id` works with `call.sip_trace` while the trace is kept. `target` is the URI as dialed (outbound);
+  `remote_uri` is the final identity (after a redirect or a P-Asserted-Identity).
+- **Paging.** `limit` (default 50, max 500; 0 = counts only) and `next_cursor` / `cursor`. `total` counts all matches.
+  Filters `direction`, `outcome` (one or a list), `account`, `query` (name, address or number; digits also match numbers
+  written with separators), `since` (inclusive) and `until` (exclusive), as RFC 3339 times on `started_at`, combine with AND.
+- **Deleting.** `history.delete {ids}` and `history.clear {account?, before?, all?}` rewrite the file before they return;
+  `persisted: false` plus `error` means the rewrite failed (it is retried). `history.clear {}` is refused: say `all: true`.
+  Neither can be undone, and neither is retried by the client library.
+- **Missed-call badge.** `unseen_missed` counts `missed` and `refused` entries newer than `seen_through`. `history.mark_seen
+  {through_id?}` moves the marker (never backwards; kept across restarts) and emits `history.seen`.
+- **Settings.** `config.edit set_section history enabled|retention_days|max_entries`. Lowering a limit deletes at once.
 
 ## Testing an account and keyring passwords
 

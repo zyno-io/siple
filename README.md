@@ -197,6 +197,7 @@ for speech hooks; it is built locally and never published.
 | `state.toml` (runtime state that is not a setting; absent while there is none), `runtime.json` (pid, endpoints, token), `siple.lock` | same directory | same directory |
 | Control endpoint | `control.sock` in that directory (or a short path under `$TMPDIR`; on Linux `$XDG_RUNTIME_DIR` or `/tmp/siple-<euid>/`) | `\\.\pipe\siple-<user>-<hash>` |
 | Logs `siple.<date>.log` | `<config dir>/logs/` | `<config dir>\logs\` |
+| Call history `history.jsonl` (mode 0600; see `[history]` in [docs/CONFIG.md](docs/CONFIG.md)) | same directory | same directory |
 | SIP traces `sip.<date>.log` | `<config dir>/logs/sip/<account>/` | `<config dir>\logs\sip\<account>\` |
 
 `--config PATH` moves all of it (everything lives relative to the config file); `[general] log_dir` moves only the logs.
