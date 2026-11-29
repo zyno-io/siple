@@ -44,9 +44,6 @@ jobs:
     name: interop (${{ matrix.pbx }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # TODO: the fixtures are new. Once the job is known to be stable, remove continue-on-error
-    # so it gates merges.
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:

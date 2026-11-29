@@ -2,9 +2,17 @@
 
 **The scriptable SIP softphone. Native, source-available (FSL-1.1-ALv2), for Windows, macOS and Linux.**
 
+[![CI](https://github.com/zyno-io/siple/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zyno-io/siple/actions/workflows/ci.yml)
+[![Interop: FreeSWITCH + Asterisk](https://github.com/zyno-io/siple/actions/workflows/interop.yml/badge.svg?branch=main)](https://github.com/zyno-io/siple/actions/workflows/interop.yml)
+
 Siple is a desktop SIP softphone written in Rust (egui GUI, no Electron, no OpenSSL). It works with any
 standards-based PBX or SIP provider (Asterisk/FreePBX, FreeSWITCH, Kamailio-fronted platforms, hosted UCaaS)
 and is built to be driven by scripts and AI agents as well as by hand.
+
+Interop is tested in CI, not just claimed: every push to `main`, every PR that touches the SIP stack, and a nightly
+run exercise Siple against FreeSWITCH 1.10 and Asterisk 22 LTS containers. The suite covers registration over UDP, TCP
+and TLS, calls with SDES-SRTP, hold, blind and attended (Replaces) transfer, BLF and MWI
+([`interop.yml`](.github/workflows/interop.yml), fixtures in [`tests/interop/`](tests/interop/)).
 
 - **For desk users:** multiple lines, BLF, attended transfer, voicemail lamps, SDES-SRTP, TLS with certificate pinning.
 - **For builders:** a JSON-RPC control API and an MCP server over every state and action, agent audio
