@@ -307,6 +307,8 @@ pub enum SipEvent {
         account: String,
         /// Caller URI.
         from: String,
+        /// Caller display name, when the From header had one.
+        from_display: Option<String>,
         /// Status code sent.
         code: u16,
         /// `dnd`, `max_calls`, `user`, `not_acceptable`, `bad_sdp`, `unsupported_extension`,

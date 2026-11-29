@@ -1,7 +1,7 @@
 //! Public call model: ids, state, snapshots and API option structs.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use siple_config::{AudioSink, AudioSource, Codec, SrtpPolicy};
 use siple_media::sdp_neg::Negotiated;
 
@@ -11,7 +11,7 @@ use crate::problem::{Context, Problem, classify};
 pub type CallId = String;
 
 /// Who started the call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallDirection {
     /// The remote party called us.
@@ -41,7 +41,7 @@ pub enum CallState {
 }
 
 /// Which side ended the call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndedBy {
     /// This softphone.
@@ -52,7 +52,7 @@ pub enum EndedBy {
 
 /// Why a call ended, as a stable category for UIs and automation (`CallEnd::code` / `reason`
 /// keep the SIP detail).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndCause {
     /// We hung up an established call.

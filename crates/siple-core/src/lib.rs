@@ -11,6 +11,7 @@ pub mod calls;
 pub mod config_watch;
 pub mod control;
 pub mod events;
+pub mod history;
 pub mod instance;
 pub mod logging;
 pub mod media;

@@ -114,6 +114,9 @@ struct StateFile {
     /// reads this to confirm the version, announce it and remove what the swap left behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_installed: Option<InstalledUpdate>,
+    /// Call history: missed calls with an id up to this one are seen (the missed-call badge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_seen_through: Option<u64>,
 }
 
 /// The record of an installed update (`[update_installed]` in `state.toml`).
@@ -459,6 +462,16 @@ impl StateStore {
         self.update(|d| d.update_installed = rec)
     }
 
+    /// Call history: the id of the newest entry whose missed calls the user has seen.
+    pub fn history_seen_through(&self) -> Option<u64> {
+        self.lock().history_seen_through
+    }
+
+    /// Records [`StateStore::history_seen_through`].
+    pub fn set_history_seen_through(&self, id: u64) -> io::Result<()> {
+        self.update(|d| d.history_seen_through = Some(id))
+    }
+
     /// Changes the state and rewrites the file when something differs.
     fn update(&self, f: impl FnOnce(&mut StateFile)) -> io::Result<()> {
         let snapshot = {
@@ -590,6 +603,18 @@ mod tests {
         );
         s.set_last_update_check(None).unwrap();
         assert_eq!(StateStore::open(dir.path()).last_update_check(), None);
+    }
+
+    #[test]
+    fn history_seen_through_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = StateStore::open(dir.path());
+        assert_eq!(s.history_seen_through(), None);
+        s.set_history_seen_through(42).unwrap();
+        assert_eq!(
+            StateStore::open(dir.path()).history_seen_through(),
+            Some(42)
+        );
     }
 
     #[test]
