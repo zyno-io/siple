@@ -1,0 +1,9 @@
+<include>
+  <!-- 9999: continuous 1000 Hz tone (the interop tests' tone extension). -->
+  <extension name="siple_tone_1k">
+    <condition field="destination_number" expression="^9999$">
+      <action application="answer"/>
+      <action application="playback" data="{loops=-1}tone_stream://%(10000,0,1000)"/>
+    </condition>
+  </extension>
+</include>

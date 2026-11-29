@@ -1,0 +1,110 @@
+# Siple interop: the gated interop tests (SIPLE_INTEROP=1) against containerized FreeSWITCH and
+# Asterisk fixtures built from tests/interop/{freeswitch,asterisk}, one job per PBX. The PBX and the
+# tests share the runner's host network. The soak test (SIPLE_SOAK) is never run here.
+name: Interop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/siple-sip/**"
+      - "crates/siple-core/**"
+      - "crates/siple-media/**"
+      - "crates/siple-config/**"
+      - "crates/siple-problem/**"
+      - "vendor/rsipstack/**"
+      - "tests/interop/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/interop.yml"
+  workflow_dispatch:
+  # Nightly: catches drift in the Alpine FreeSWITCH/Asterisk packages.
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  interop:
+    name: interop (${{ matrix.pbx }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # TODO: the fixtures are new. Once the job is known to be stable, remove continue-on-error
+    # so it gates merges.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pbx: freeswitch
+            container: siple-fixture-fs
+          - pbx: asterisk
+            container: siple-fixture-asterisk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake pkg-config libasound2-dev
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: interop
+
+      # Before the compile, so the PBX boots in parallel. Host networking: Docker NAT would rewrite
+      # the source address, which breaks the no-NAT assertion and triggers PBX NAT handling.
+      - name: Build and start the ${{ matrix.pbx }} fixture
+        run: tests/interop/ci/start.sh "${{ matrix.pbx }}" "${{ matrix.container }}"
+
+      - name: Build the interop tests
+        run: cargo test -p siple-sip -p siple-core --locked --test '*interop*' --no-run
+
+      - name: Wait for the PBX
+        run: tests/interop/ci/wait-ready.sh "${{ matrix.container }}" 120
+
+      - name: Write the PBX env file
+        run: |
+          tests/interop/ci/write-env.sh "${{ matrix.pbx }}" "${{ matrix.container }}" "$PBX_IP" "$RUNNER_TEMP/pbx.env"
+          echo "SIPLE_INTEROP_PBX_ENV=$RUNNER_TEMP/pbx.env" >> "$GITHUB_ENV"
+
+      # --nocapture: the subscribe and hold tests print observation logs that help bring-up.
+      # soak.rs is not matched by the glob.
+      - name: Interop tests
+        env:
+          SIPLE_INTEROP: "1"
+          SIPLE_INTEROP_VM: "1"
+          SIPLE_INTEROP_RTP_RANGE: 20000-20999
+        run: cargo test -p siple-sip -p siple-core --locked --test '*interop*' -- --test-threads=1 --nocapture
+
+      - name: Collect PBX logs
+        if: always()
+        run: tests/interop/ci/collect.sh "${{ matrix.pbx }}" "${{ matrix.container }}"
+
+      - name: Upload PBX logs on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-${{ matrix.pbx }}-logs
+          path: ${{ runner.temp }}/pbx-logs
+          if-no-files-found: ignore
