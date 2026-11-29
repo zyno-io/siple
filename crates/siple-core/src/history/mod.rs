@@ -20,6 +20,7 @@ mod store;
 
 pub(crate) use methods::HISTORY_METHODS;
 pub use methods::history_methods;
+pub(crate) use recorder::Recorded;
 pub(crate) use store::{ClearScope, Query, StoreOptions};
 pub use store::{HistoryStore, HistorySummary};
 
@@ -380,11 +381,15 @@ pub(crate) fn classify(info: &CallInfo, rang: bool, stopping: bool) -> HistoryOu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use siple_sip::{CallEnd, CallState};
 
-    fn info(dir: CallDirection, answered: bool, end: (EndCause, EndedBy, u16)) -> CallInfo {
+    pub(crate) fn info(
+        dir: CallDirection,
+        answered: bool,
+        end: (EndCause, EndedBy, u16),
+    ) -> CallInfo {
         let now = Utc::now();
         CallInfo {
             id: "c1".into(),

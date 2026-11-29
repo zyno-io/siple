@@ -164,6 +164,7 @@ Two ways to consume them:
 | `call.play_finished` | account, call | `{play_id, reason, played_ms, rx_ms, barge_in_rx_ms?}` (`barge_in_rx_ms` only for `barge_in`: where the interruption began): one per `call.play`/`call.say` (see *Audio for agents*) |
 | `call.stream` | account, call | `{stream_id, state: open\|closed, rx, tx, sample_rate, encoding, reason? (closed only)}`: a `call.stream` attached or ended |
 | `history.added` | account, call | the new call-history entry, same shape as in `history.list` (see *Call history*) |
+| `history.updated` | account, call | the entry again, same shape, after it changed: a blind transfer whose result arrived after the transferee hung up first turns `answered` into `transferred` |
 | `history.removed` | account? | `{reason: delete\|clear\|retention, count, ids? (delete), account?, before? (clear)}` |
 | `history.seen` | | `{seen_through, unseen_missed}`: the missed-call marker moved |
 | `config.applied` | | `{summary:[...], source}`: a config change was applied |
@@ -207,7 +208,7 @@ Automation calls are recorded too: set `[history] enabled = false` on automation
 | `busy`, `no_answer`, `cancelled`, `failed` | Outbound calls that did not connect (`end.problem` says why for `failed`) |
 
 - **Ordering.** The entry is stored before the call's `call.state` ended event is logged, and `history.added` follows that
-  event with the same `call_id`. After you see `call.state` ended, `history.list` already has the entry. `call.wait_for` can
+  event with the same `call_id`. After you see `call.state` ended, `history.list` already has the entry. In rare cases the outcome is amended afterwards (`history.updated`). `call.wait_for` can
   return a moment earlier, so wait for `history.added` instead.
 - **Entries.** `callback` is what to pass as `call.dial`'s `target` (on the same account) to call back; `null` when the number
   was withheld. `sip_call_id` works with `call.sip_trace` while the trace is kept. `target` is the URI as dialed (outbound);

@@ -1434,7 +1434,9 @@ async fn bridge_sip_events(
         // `history.list`.
         let recorded = inner
             .history
-            .observe(&ev, &inner.config.load(), &inner.stack);
+            .observe(&ev, &inner.config.load(), &|session| {
+                inner.stack.transfer(session).ok().map(|s| s.target_uri)
+            });
         let mut ev_call = None;
         if let Some((kind, account, call_id, data)) = sip_event_to_wire(&ev) {
             let account = account.or_else(|| call_account(&inner, call_id.as_deref()));
@@ -1443,13 +1445,14 @@ async fn bridge_sip_events(
                 .emit(kind, account.as_deref(), call_id.as_deref(), data);
             ev_call = call_id;
         }
-        if let Some(e) = recorded {
-            inner.events.emit(
-                "history.added",
-                Some(&e.account),
-                ev_call.as_deref(),
-                e.to_api(),
-            );
+        if let Some(r) = recorded {
+            let (kind, e) = match r {
+                crate::history::Recorded::Added(e) => ("history.added", e),
+                crate::history::Recorded::Updated(e) => ("history.updated", e),
+            };
+            inner
+                .events
+                .emit(kind, Some(&e.account), ev_call.as_deref(), e.to_api());
         }
     }
 }

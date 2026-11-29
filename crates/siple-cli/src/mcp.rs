@@ -127,7 +127,7 @@ you just performed (e.g. call_dial), or `next_seq` from your previous wait_for_e
 seq are returned immediately. Without `since` only events newer than the call are returned. An empty `events` list \
 means the timeout elapsed. Kinds are exact (`call.state`) or end with `*` (`call.*`). Event kinds include \
 account.registration, account.reconnecting, network.changed, call.incoming, call.state, call.media, call.dtmf, \
-call.reconnecting, call.reconnected, call.transfer_progress, transfer.session, history.added, message.received."
+call.reconnecting, call.reconnected, call.transfer_progress, transfer.session, history.added, history.updated, message.received."
             .into(),
         schema: json!({
             "type": "object",

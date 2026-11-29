@@ -197,7 +197,7 @@ and Linux; on Windows the file inherits the folder's access rights). All keys ar
 
 Lowering a limit deletes the older calls at once. Age is checked about ten minutes after start and then hourly, and skipped when
 the system clock jumped during the run. The file is plain JSON Lines (about 450 bytes per call); edit it only while Siple is
-stopped.
+stopped. Lines that cannot be read at start are moved to `history.jsonl.bad` (mode 0600, only those lines, never the readable calls); delete that file when you are done with it. Clearing all calls removes it too.
 
 **What is recorded.** Every call that existed: answered, missed, declined, busy, no answer, cancelled and failed. Also incoming
 calls refused for do-not-disturb or the line limit (`refused`). Not recorded: a `call.dial` that failed before a call was created

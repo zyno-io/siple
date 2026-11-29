@@ -128,11 +128,16 @@ pub(super) enum Op {
         line: String,
     },
     Rewrite {
+        /// Assigned under the state lock; the writer skips a rewrite older than the last one it
+        /// wrote (a newer snapshot already holds everything it has).
+        seq: u64,
         through_id: u64,
         lines: Vec<String>,
         done: Option<Done>,
     },
     Seen(u64),
+    /// Persist the id high-water mark (`state.toml`).
+    HighWater(u64),
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -151,6 +156,30 @@ struct State {
     dirty: bool,
     io_broken: Option<String>,
     clock_warned: bool,
+    rewrite_seq: u64,
+}
+
+/// How far the wall clock may stray from the monotonic clock before the age limit is skipped.
+const CLOCK_SLACK_DAYS: i64 = 1;
+
+/// Which clock-jump check a prune applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Guard {
+    /// No check (test hook).
+    None,
+    /// A config change: skip only when the wall clock stepped backwards.
+    Backward,
+    /// The maintenance tick: before the first tick (the boot clock may still be wrong) any big
+    /// difference skips; later only a backward step does.
+    Tick,
+}
+
+/// The (monotonic, wall) pair the drift is measured against; renewed by every guarded prune,
+/// so a jump (or a long system sleep, which the monotonic clock does not count) costs at most
+/// one skipped prune.
+struct Anchor {
+    at: (Instant, DateTime<Utc>),
+    ticked: bool,
 }
 
 fn key(e: &HistoryEntry) -> (i64, u64) {
@@ -179,11 +208,20 @@ impl State {
     fn rewrite_op(&mut self, done: Option<Done>) -> Op {
         self.file_lines = self.entries.len();
         self.dirty = false;
+        self.rewrite_seq += 1;
         Op::Rewrite {
+            seq: self.rewrite_seq,
             through_id: self.last_id,
             lines: self.lines(),
             done,
         }
+    }
+
+    /// Queues a rewrite. Must be called with the state lock held (that is what keeps snapshots
+    /// in order on the channel).
+    fn send_rewrite(&mut self, tx: &Sender<Op>, done: Option<Done>) {
+        let op = self.rewrite_op(done);
+        let _ = tx.send(op);
     }
 
     fn summary(&self) -> HistorySummary {
@@ -202,7 +240,7 @@ struct Shared {
     path: PathBuf,
     events: Arc<EventLog>,
     clock: Clock,
-    opened: (Instant, DateTime<Utc>),
+    anchor: Mutex<Anchor>,
     state: Mutex<State>,
 }
 
@@ -211,9 +249,9 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Cap and age limits; returns the rewrite to run when the file is out of step. `guard` skips
-    /// the age prune when the wall clock jumped during this run.
-    fn prune(&self, now: DateTime<Utc>, guard: bool) -> Option<Op> {
+    /// Cap and age limits. A rewrite, when the file is out of step, is sent on `tx` while the
+    /// state lock is held; without `tx` it is returned for the caller (the writer thread) to run.
+    fn prune(&self, now: DateTime<Utc>, guard: Guard, tx: Option<&Sender<Op>>) -> Option<Op> {
         let (op, removed) = {
             let mut st = self.lock();
             let mut removed = 0usize;
@@ -223,11 +261,32 @@ impl Shared {
                 st.entries.drain(..n);
                 removed += n;
             }
+            let skip_age = {
+                let mut a = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
+                let elapsed = chrono::Duration::from_std(a.at.0.elapsed()).unwrap_or_default();
+                let drift = now - (a.at.1 + elapsed);
+                let slack = chrono::Duration::days(CLOCK_SLACK_DAYS);
+                let skip = match guard {
+                    Guard::None => false,
+                    Guard::Backward => drift < -slack,
+                    Guard::Tick => {
+                        if a.ticked {
+                            drift < -slack
+                        } else {
+                            drift.abs() > slack
+                        }
+                    }
+                };
+                if guard != Guard::None {
+                    a.at = (Instant::now(), now);
+                }
+                if guard == Guard::Tick {
+                    a.ticked = true;
+                }
+                skip
+            };
             if st.cfg.retention_days > 0 {
-                let elapsed =
-                    chrono::Duration::from_std(self.opened.0.elapsed()).unwrap_or_default();
-                let drift = (now - (self.opened.1 + elapsed)).abs();
-                if guard && drift > chrono::Duration::days(1) {
+                if skip_age {
                     if !st.clock_warned {
                         st.clock_warned = true;
                         tracing::warn!("system clock jumped; call history age limit skipped");
@@ -242,7 +301,15 @@ impl Shared {
             if removed > 0 {
                 st.changed();
             }
-            let op = (st.file_lines > st.entries.len() || st.dirty).then(|| st.rewrite_op(None));
+            let needs = st.file_lines > st.entries.len() || st.dirty;
+            let op = match (needs, tx) {
+                (true, Some(tx)) => {
+                    st.send_rewrite(tx, None);
+                    None
+                }
+                (true, None) => Some(st.rewrite_op(None)),
+                (false, _) => None,
+            };
             (op, removed)
         };
         if removed > 0 {
@@ -280,7 +347,10 @@ impl HistoryStore {
             Ok(bytes) => {
                 let mut by_id: HashMap<u64, HistoryEntry> = HashMap::new();
                 let mut parsed = 0usize;
-                let mut bad_middle = false;
+                let mut bad_lines: Vec<&[u8]> = Vec::new();
+                // A last line without its newline is an interrupted append: drop it quietly.
+                // A complete line that does not parse is damage and is kept aside.
+                let ends_nl = bytes.last() == Some(&b'\n');
                 let lines: Vec<&[u8]> = bytes
                     .split(|b| *b == b'\n')
                     .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
@@ -291,23 +361,19 @@ impl HistoryStore {
                             parsed += 1;
                             by_id.insert(e.id, e);
                         }
-                        // A torn last line is an interrupted append; stay quiet.
-                        Err(_) if i + 1 == lines.len() => needs_rewrite = true,
-                        Err(_) => bad_middle = true,
+                        Err(_) if i + 1 == lines.len() && !ends_nl => needs_rewrite = true,
+                        Err(_) => bad_lines.push(l),
                     }
                 }
-                if bad_middle {
+                if !bad_lines.is_empty() {
                     needs_rewrite = true;
-                    let bad = dir.join(format!("{HISTORY_FILE}.bad"));
-                    match fs::copy(&path, &bad) {
-                        Ok(_) => {
-                            set_private(&bad);
-                            tracing::warn!(
-                                "call history had unreadable lines; backed up as history.jsonl.bad"
-                            );
-                        }
+                    match append_bad(&dir, &bad_lines) {
+                        Ok(()) => tracing::warn!(
+                            count = bad_lines.len(),
+                            "call history had unreadable lines; moved to history.jsonl.bad"
+                        ),
                         Err(e) => {
-                            tracing::warn!(error = %e, "cannot back up the unreadable call history")
+                            tracing::warn!(error = %e, "cannot save the unreadable call history lines")
                         }
                     }
                 }
@@ -315,7 +381,7 @@ impl HistoryStore {
                     needs_rewrite = true;
                 }
                 // The file must end with a newline or the next append would join two entries.
-                if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+                if !bytes.is_empty() && !ends_nl {
                     needs_rewrite = true;
                 }
                 entries = by_id.into_values().collect();
@@ -342,13 +408,15 @@ impl HistoryStore {
             entries.drain(..n);
             needs_rewrite = true;
         }
-        let seen_through = StateStore::open(&dir).history_seen_through().unwrap_or(0);
+        let state_file = StateStore::open(&dir);
+        let seen_through = state_file.history_seen_through().unwrap_or(0);
         let last_id = entries
             .iter()
             .map(|e| e.id)
             .max()
             .unwrap_or(0)
-            .max(seen_through);
+            .max(seen_through)
+            .max(state_file.history_last_id().unwrap_or(0));
         let mut st = State {
             cfg: o.cfg,
             file_lines: entries.len(),
@@ -361,6 +429,7 @@ impl HistoryStore {
             dirty: false,
             io_broken: io_broken.clone(),
             clock_warned: false,
+            rewrite_seq: 0,
         };
         st.changed();
         let (tx, rx) = mpsc::channel();
@@ -370,7 +439,10 @@ impl HistoryStore {
             dir,
             path,
             events: o.events,
-            opened: (Instant::now(), (o.clock)()),
+            anchor: Mutex::new(Anchor {
+                at: (Instant::now(), (o.clock)()),
+                ticked: false,
+            }),
             clock: o.clock,
             state: Mutex::new(st),
         });
@@ -381,6 +453,7 @@ impl HistoryStore {
             shared: shared.clone(),
             file: None,
             last_rewrite_through: 0,
+            last_rewrite_seq: 0,
             broken: io_broken,
             last_error_log: None,
         };
@@ -411,9 +484,8 @@ impl HistoryStore {
                 st.rev += 1;
             }
         }
-        if let Some(op) = self.shared.prune((self.shared.clock)(), true) {
-            let _ = self.tx.send(op);
-        }
+        self.shared
+            .prune((self.shared.clock)(), Guard::Backward, Some(&self.tx));
     }
 
     /// Stores an entry (assigning its id); `None` while recording is off.
@@ -439,11 +511,30 @@ impl HistoryStore {
             st.entries.drain(..n);
         }
         if !broken && st.file_lines > max + (max / 10).max(20) {
-            let op = st.rewrite_op(None);
-            let _ = self.tx.send(op);
+            st.send_rewrite(&self.tx, None);
         }
         st.changed();
         Some(e)
+    }
+
+    /// Changes a stored entry in place (`f` returns whether it changed anything), rewrites the
+    /// file and returns the new entry. `None` when the entry is gone or `f` changed nothing.
+    pub(crate) fn amend(
+        &self,
+        id: u64,
+        f: impl FnOnce(&mut HistoryEntry) -> bool,
+    ) -> Option<HistoryEntry> {
+        let mut st = self.shared.lock();
+        let e = st.entries.iter_mut().find(|e| e.id == id)?;
+        if !f(e) {
+            return None;
+        }
+        let out = e.clone();
+        st.changed();
+        if st.io_broken.is_none() {
+            st.send_rewrite(&self.tx, None);
+        }
+        Some(out)
     }
 
     /// Runs a query, newest first.
@@ -491,7 +582,7 @@ impl HistoryStore {
             let (gone, keep): (Vec<_>, Vec<_>) =
                 st.entries.drain(..).partition(|e| want.contains(&e.id));
             st.entries = keep;
-            let rx = self.after_removal(&mut st, !gone.is_empty());
+            let rx = self.after_removal(&mut st, !gone.is_empty(), false);
             (gone, rx)
         };
         let found: HashSet<u64> = removed.iter().map(|e| e.id).collect();
@@ -528,7 +619,7 @@ impl HistoryStore {
                 }),
             }
             let count = n_before - st.entries.len();
-            let rx = self.after_removal(&mut st, count > 0);
+            let rx = self.after_removal(&mut st, count > 0, matches!(scope, ClearScope::All));
             (count, rx)
         };
         let (persisted, error) = self.persist(rx).await;
@@ -559,19 +650,31 @@ impl HistoryStore {
         }
     }
 
-    /// Bumps the state after entries were removed and queues the rewrite.
+    /// Bumps the state after a delete or clear and queues the rewrite. The file is rewritten
+    /// whenever it may still hold removed data, not only when this call removed something: a
+    /// failed earlier write (`dirty`), entries dropped from memory only, an unreadable file, or
+    /// a clear-all.
     fn after_removal(
         &self,
         st: &mut State,
         removed: bool,
+        force: bool,
     ) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>> {
-        if !removed {
+        if removed {
+            st.changed();
+            // Ids stay unique even if the clock steps back and Siple restarts.
+            let _ = self.tx.send(Op::HighWater(st.last_id));
+        }
+        if !(removed
+            || force
+            || st.dirty
+            || st.file_lines != st.entries.len()
+            || st.io_broken.is_some())
+        {
             return None;
         }
-        st.changed();
         let (done, rx) = tokio::sync::oneshot::channel();
-        let op = st.rewrite_op(Some(done));
-        let _ = self.tx.send(op);
+        st.send_rewrite(&self.tx, Some(done));
         Some(rx)
     }
 
@@ -652,17 +755,13 @@ impl HistoryStore {
     /// Test hook: the maintenance tick at a chosen time, without the clock-jump guard.
     #[cfg(test)]
     pub(crate) fn prune_at(&self, now: DateTime<Utc>) {
-        if let Some(op) = self.shared.prune(now, false) {
-            let _ = self.tx.send(op);
-        }
+        self.shared.prune(now, Guard::None, Some(&self.tx));
     }
 
     /// Test hook: the maintenance tick with the clock-jump guard, at a chosen wall time.
     #[cfg(test)]
     pub(crate) fn tick_at(&self, now: DateTime<Utc>) {
-        if let Some(op) = self.shared.prune(now, true) {
-            let _ = self.tx.send(op);
-        }
+        self.shared.prune(now, Guard::Tick, Some(&self.tx));
     }
 
     /// Test hook: queues a rewrite and an append out of order, as a race would.
@@ -758,6 +857,19 @@ fn set_private(path: &std::path::Path) {
     let _ = path;
 }
 
+/// Appends the lines that could not be read to `history.jsonl.bad` (0600). Only those lines:
+/// the readable calls are not copied.
+fn append_bad(dir: &std::path::Path, lines: &[&[u8]]) -> io::Result<()> {
+    let path = dir.join(format!("{HISTORY_FILE}.bad"));
+    let mut f = open_append(&path)?;
+    set_private(&path);
+    for l in lines {
+        f.write_all(l)?;
+        f.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
 fn open_append(path: &std::path::Path) -> io::Result<File> {
     let mut o = OpenOptions::new();
     o.create(true).append(true);
@@ -774,6 +886,7 @@ struct Writer {
     shared: Arc<Shared>,
     file: Option<File>,
     last_rewrite_through: u64,
+    last_rewrite_seq: u64,
     broken: Option<String>,
     last_error_log: Option<Instant>,
 }
@@ -785,7 +898,9 @@ impl Writer {
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(op) => self.handle(op),
                 Err(RecvTimeoutError::Timeout) => {
-                    if let Some(op) = self.shared.prune((self.shared.clock)(), true) {
+                    // Built under the state lock, written here: the sequence number makes
+                    // older queued rewrites skip themselves afterwards.
+                    if let Some(op) = self.shared.prune((self.shared.clock)(), Guard::Tick, None) {
                         self.handle(op);
                     }
                     next = Instant::now() + tick;
@@ -808,13 +923,23 @@ impl Writer {
                 }
             }
             Op::Rewrite {
+                seq,
                 through_id,
                 lines,
                 done,
             } => {
-                let r = self.rewrite(&lines);
+                // A newer snapshot is already on disk and holds everything this one has.
+                let r = if seq < self.last_rewrite_seq {
+                    Ok(())
+                } else {
+                    self.rewrite(&lines)
+                };
                 match &r {
-                    Ok(()) => self.last_rewrite_through = self.last_rewrite_through.max(through_id),
+                    Ok(()) if seq >= self.last_rewrite_seq => {
+                        self.last_rewrite_seq = seq;
+                        self.last_rewrite_through = self.last_rewrite_through.max(through_id);
+                    }
+                    Ok(()) => {}
                     Err(e) => {
                         self.shared.lock().dirty = true;
                         self.log_error("cannot rewrite the call history", e);
@@ -827,6 +952,11 @@ impl Writer {
             Op::Seen(id) => {
                 if let Err(e) = StateStore::open(&self.shared.dir).set_history_seen_through(id) {
                     self.log_error("cannot save the missed-call marker", &e);
+                }
+            }
+            Op::HighWater(id) => {
+                if let Err(e) = StateStore::open(&self.shared.dir).set_history_last_id(id) {
+                    self.log_error("cannot save the call history id marker", &e);
                 }
             }
             Op::Flush(tx) => {
@@ -1048,7 +1178,7 @@ mod tests {
         assert_eq!(list_all(&s).len(), 2);
         assert_eq!(
             fs::read_to_string(rig.dir.path().join("history.jsonl.bad")).unwrap(),
-            broken
+            "this is not json\n"
         );
         assert_eq!(fs::read_to_string(rig.path()).unwrap().lines().count(), 2);
     }
@@ -1145,8 +1275,180 @@ mod tests {
             .unwrap();
         s.tick_at(t0 + chrono::Duration::days(200));
         assert_eq!(list_all(&s).len(), 2, "guarded tick must not age-prune");
-        s.prune_at(t0 + chrono::Duration::days(200));
+        // The skipped tick renewed the anchor: the next tick (a system sleep, not a bad
+        // clock) prunes again, so a jump costs one tick, not the rest of the run.
+        s.tick_at(t0 + chrono::Duration::days(200) + chrono::Duration::hours(1));
         assert_eq!(list_all(&s).len(), 0);
+    }
+
+    #[tokio::test]
+    async fn config_change_prunes_at_once_after_a_long_sleep_but_not_after_a_backward_step() {
+        let rig = Rig::new();
+        let s = rig.open();
+        let t0 = rig.now();
+        s.insert(entry(&rig, "1003", "a", HistoryOutcome::Answered))
+            .unwrap();
+        // 40 days later by the wall clock (the monotonic clock did not move: a long sleep).
+        rig.set_now(t0 + chrono::Duration::days(40));
+        s.apply_config(&HistoryConfig {
+            retention_days: 30,
+            ..Default::default()
+        });
+        assert_eq!(
+            list_all(&s).len(),
+            0,
+            "lowering retention prunes immediately"
+        );
+
+        // A wall clock far in the past: nothing is aged out.
+        rig.set_now(t0 + chrono::Duration::days(40));
+        s.insert(entry(&rig, "1004", "a", HistoryOutcome::Answered))
+            .unwrap();
+        rig.set_now(t0 - chrono::Duration::days(10));
+        s.apply_config(&HistoryConfig {
+            retention_days: 5,
+            ..Default::default()
+        });
+        assert_eq!(list_all(&s).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stale_rewrite_does_not_overwrite_a_newer_one() {
+        let rig = Rig::new();
+        let s = rig.open();
+        let a = insert(&rig, &s, "1003", HistoryOutcome::Missed).await;
+        let b = insert(&rig, &s, "1004", HistoryOutcome::Missed).await;
+        s.flush(Duration::from_secs(5)).await;
+        let line = |e: &HistoryEntry| serde_json::to_string(e).unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Newer snapshot (a, b) first, then an older one (a only) that arrives late.
+        s.send_raw(Op::Rewrite {
+            seq: 5_000,
+            through_id: b.id,
+            lines: vec![line(&a), line(&b)],
+            done: None,
+        });
+        s.send_raw(Op::Rewrite {
+            seq: 4_000,
+            through_id: a.id,
+            lines: vec![line(&a)],
+            done: Some(tx),
+        });
+        assert_eq!(
+            rx.await.unwrap(),
+            Ok(()),
+            "a skipped rewrite still reports success"
+        );
+        assert_eq!(fs::read_to_string(rig.path()).unwrap().lines().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn amend_rewrites_the_file_and_reports_changes_only() {
+        let rig = Rig::new();
+        let s = rig.open();
+        let a = insert(&rig, &s, "1003", HistoryOutcome::Answered).await;
+        let got = s
+            .amend(a.id, |e| {
+                e.outcome = HistoryOutcome::Transferred;
+                true
+            })
+            .unwrap();
+        assert_eq!(got.outcome, HistoryOutcome::Transferred);
+        assert!(s.amend(a.id, |_| false).is_none());
+        assert!(s.amend(12345, |_| true).is_none());
+        s.flush(Duration::from_secs(5)).await;
+        assert!(
+            fs::read_to_string(rig.path())
+                .unwrap()
+                .contains("transferred")
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_and_clear_do_not_claim_persisted_while_data_may_remain() {
+        // Unreadable file: nothing can be written.
+        let rig = Rig::new();
+        fs::create_dir(rig.path()).unwrap();
+        let s = rig.open();
+        let a = insert(&rig, &s, "1003", HistoryOutcome::Missed).await;
+        let r = s.delete(&[a.id]).await;
+        assert_eq!(r.count, 1);
+        assert!(!r.persisted && r.error.is_some(), "{r:?}");
+        let r = s.clear(ClearScope::All).await;
+        assert!(!r.persisted && r.error.is_some(), "{r:?}");
+        assert!(
+            s.query(&Query {
+                limit: 1,
+                ..Default::default()
+            })
+            .error
+            .is_some()
+        );
+
+        // A dirty file is rewritten even when the call removes nothing.
+        let rig = Rig::new();
+        let s = rig.open();
+        let a = insert(&rig, &s, "1003", HistoryOutcome::Missed).await;
+        s.flush(Duration::from_secs(5)).await;
+        let mut ghost = a.clone();
+        ghost.id += 1;
+        let mut f = OpenOptions::new().append(true).open(rig.path()).unwrap();
+        writeln!(f, "{}", serde_json::to_string(&ghost).unwrap()).unwrap();
+        drop(f);
+        s.shared.lock().dirty = true;
+        let r = s.delete(&[999]).await;
+        assert_eq!((r.count, r.persisted), (0, true));
+        assert_eq!(fs::read_to_string(rig.path()).unwrap().lines().count(), 1);
+
+        // Clear-all always rewrites, and removes the file.
+        fs::write(rig.path(), "{}\n").unwrap();
+        s.delete(&[a.id]).await;
+        fs::write(rig.path(), "stale\n").unwrap();
+        let r = s.clear(ClearScope::All).await;
+        assert_eq!((r.count, r.persisted), (0, true));
+        assert!(!rig.path().exists());
+    }
+
+    #[tokio::test]
+    async fn only_unreadable_lines_go_to_bad_and_a_complete_bad_last_line_is_not_torn() {
+        let rig = Rig::new();
+        let s = rig.open();
+        let a = insert(&rig, &s, "5551234", HistoryOutcome::Missed).await;
+        s.flush(Duration::from_secs(5)).await;
+        drop(s);
+        let good = fs::read_to_string(rig.path()).unwrap();
+        // Complete (newline-terminated) but unparsable last line: damage, kept aside.
+        fs::write(rig.path(), format!("{good}garbage-last\n")).unwrap();
+        let s = rig.open();
+        s.flush(Duration::from_secs(5)).await;
+        assert_eq!(list_all(&s).len(), 1);
+        let bad = fs::read_to_string(rig.dir.path().join("history.jsonl.bad")).unwrap();
+        assert_eq!(bad, "garbage-last\n", "no readable call is copied: {bad}");
+        assert!(!fs::read_to_string(rig.path()).unwrap().contains("garbage"));
+        drop(s);
+        // The same bytes without the newline are a torn append: ignored silently.
+        let _ = fs::remove_file(rig.dir.path().join("history.jsonl.bad"));
+        fs::write(rig.path(), format!("{good}garbage-last")).unwrap();
+        let s = rig.open();
+        s.flush(Duration::from_secs(5)).await;
+        assert!(!rig.dir.path().join("history.jsonl.bad").exists());
+        assert_eq!(list_all(&s)[0].id, a.id);
+    }
+
+    #[tokio::test]
+    async fn ids_stay_unique_after_clear_all_restart_and_a_clock_step_back() {
+        let rig = Rig::new();
+        let s = rig.open();
+        let a = insert(&rig, &s, "1003", HistoryOutcome::Answered).await;
+        s.clear(ClearScope::All).await;
+        s.flush(Duration::from_secs(5)).await;
+        drop(s);
+        rig.set_now(rig.now() - chrono::Duration::days(30));
+        let s = rig.open();
+        let b = s
+            .insert(entry(&rig, "1004", "a", HistoryOutcome::Answered))
+            .unwrap();
+        assert!(b.id > a.id, "{} vs {}", b.id, a.id);
     }
 
     #[tokio::test]
@@ -1201,6 +1503,7 @@ mod tests {
             .map(|e| serde_json::to_string(e).unwrap())
             .collect();
         s.send_raw(Op::Rewrite {
+            seq: 1_000,
             through_id: b.id,
             lines,
             done: None,
