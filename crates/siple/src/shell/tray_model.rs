@@ -67,11 +67,7 @@ pub struct TrayModel {
 }
 
 fn who(c: &CallInfo) -> String {
-    c.remote_display
-        .as_deref()
-        .filter(|d| !d.is_empty())
-        .unwrap_or(&c.remote_uri)
-        .to_string()
+    crate::ui::display_name(c).into_owned()
 }
 
 impl TrayModel {

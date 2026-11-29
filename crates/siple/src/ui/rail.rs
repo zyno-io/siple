@@ -403,7 +403,7 @@ fn line_row(ui: &mut egui::Ui, cx: &Cx, st: &UiState, slot: usize, c: &CallInfo)
     painter.galley(egui::pos2(x, rect.top() + 9.0), slot_g, p.muted);
     let name_g = super::truncate_galley(
         ui,
-        display_name(c),
+        &display_name(c),
         FS_BODY,
         crate::theme::semibold(),
         p.text,
