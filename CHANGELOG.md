@@ -1,7 +1,7 @@
 <!-- siple-rename: keep (this file documents the legacy ZynoPhone names on purpose) -->
 # Changelog
 
-## Unreleased
+## 0.2.12 (2026-11-29)
 
 ### Added
 
