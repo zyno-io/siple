@@ -132,8 +132,10 @@ pub(super) fn click_line(cx: &Cx, st: &mut UiState, c: &CallInfo, out: &mut Vec<
     }
 }
 
-/// Narrow: picking a line returns from the extensions tab to the stage.
+/// Picking a line (or "New call") returns to the stage: closes Recent calls and, narrow, the
+/// extensions tab.
 pub(super) fn leave_extensions_tab(cx: &Cx, st: &mut UiState) {
+    st.recents.open = false;
     if cx.mode == super::LayoutMode::Narrow && st.ext_tab {
         st.ext_tab = false;
     }

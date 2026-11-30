@@ -204,6 +204,7 @@ pub(crate) fn base_snapshot() -> Snapshot {
         logs: Vec::new(),
         update: siple_core::update::UpdateStatus::disabled("stable"),
         update_skipped: None,
+        history: Default::default(),
     }
 }
 
@@ -476,6 +477,222 @@ fn config_error() -> Snapshot {
     s
 }
 
+// ---- call history ------------------------------------------------------------------------------
+
+/// One history entry from its parts. `ago_min` minutes before [`now`]; `talk` seconds of
+/// conversation (answered calls). `extra` is merged over the generated fields.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hist(
+    outcome: &str,
+    direction: &str,
+    account: &str,
+    remote: &str,
+    display: Option<&str>,
+    ago_min: i64,
+    talk: i64,
+    extra: serde_json::Value,
+) -> siple_core::history::HistoryEntry {
+    let started = now() - Duration::minutes(ago_min);
+    let answered = (talk > 0).then(|| started + Duration::seconds(8));
+    let ended = answered.map_or(started + Duration::seconds(21), |a| {
+        a + Duration::seconds(talk)
+    });
+    let (code, reason, by, cause) = match outcome {
+        "answered" => (200, "OK", "remote", "remote_hangup"),
+        "transferred" => (200, "OK", "local", "transferred"),
+        "missed" => (487, "Request Terminated", "remote", "missed"),
+        "refused" => (480, "dnd", "local", "rejected"),
+        "declined" => (603, "Decline", "local", "rejected"),
+        "answered_elsewhere" => (487, "Request Terminated", "remote", "cancelled"),
+        "busy" => (486, "Busy Here", "remote", "rejected"),
+        "no_answer" => (480, "Temporarily Unavailable", "remote", "cancelled"),
+        "cancelled" => (487, "Request Terminated", "local", "cancelled"),
+        _ => (503, "Service Unavailable", "remote", "rejected"),
+    };
+    let mut v = serde_json::json!({
+        "id": started.timestamp_millis(),
+        "direction": direction,
+        "outcome": outcome,
+        "account": account,
+        "local_uri": "sip:1001@pbx.example.test",
+        "remote_uri": remote,
+        "remote_display": display,
+        "started_at": started,
+        "answered_at": answered,
+        "ended_at": ended,
+        "end": {"code": code, "reason": reason, "by": by, "cause": cause},
+    });
+    for (k, x) in extra.as_object().into_iter().flatten() {
+        v[k] = x.clone();
+    }
+    serde_json::from_value(v).expect("history fixture")
+}
+
+/// Two days and two accounts' worth of calls, every kind of outcome, newest first.
+pub(crate) fn recent_calls() -> Vec<siple_core::history::HistoryEntry> {
+    use serde_json::json;
+    vec![
+        hist(
+            "missed",
+            "inbound",
+            "desk-1001",
+            "sip:2002@pbx.example.test",
+            Some("Dana Whitfield"),
+            18,
+            0,
+            json!({}),
+        ),
+        hist(
+            "answered",
+            "outbound",
+            "desk-1001",
+            "sip:1003@pbx.example.test",
+            Some("Bob Martin"),
+            43,
+            201,
+            json!({}),
+        ),
+        hist(
+            "refused",
+            "inbound",
+            "lab-tls",
+            "sip:+15550100173@lab.example.test",
+            None,
+            75,
+            0,
+            json!({"refused": "dnd", "account": "lab-tls"}),
+        ),
+        hist(
+            "answered",
+            "inbound",
+            "desk-1001",
+            "sip:+15550100142@pbx.example.test;user=phone",
+            Some("Marcus Reyes"),
+            17 * 60 + 12,
+            725,
+            json!({}),
+        ),
+        hist(
+            "busy",
+            "outbound",
+            "desk-1001",
+            "sip:1004@pbx.example.test",
+            Some("Support queue"),
+            18 * 60 + 40,
+            0,
+            json!({}),
+        ),
+        hist(
+            "declined",
+            "inbound",
+            "lab-tls",
+            "sip:2310@lab.example.test",
+            None,
+            22 * 60,
+            0,
+            json!({}),
+        ),
+        hist(
+            "no_answer",
+            "outbound",
+            "desk-1001",
+            "sip:1002@pbx.example.test",
+            Some("Reception"),
+            3 * 24 * 60,
+            0,
+            json!({}),
+        ),
+        hist(
+            "failed",
+            "outbound",
+            "lab-tls",
+            "sip:2999@lab.example.test",
+            None,
+            3 * 24 * 60 + 40,
+            0,
+            json!({"end": {"code": 503, "reason": "Service Unavailable", "by": "remote", "cause": "rejected", "problem": "unavailable"}}),
+        ),
+        hist(
+            "answered_elsewhere",
+            "inbound",
+            "desk-1001",
+            "sip:1006@pbx.example.test",
+            Some("Kitchen"),
+            3 * 24 * 60 + 90,
+            0,
+            json!({}),
+        ),
+        hist(
+            "transferred",
+            "inbound",
+            "desk-1001",
+            "sip:+15550100188@pbx.example.test",
+            Some("Priya Nair"),
+            3 * 24 * 60 + 200,
+            95,
+            json!({"transferred_to": "sip:1003@pbx.example.test"}),
+        ),
+        hist(
+            "cancelled",
+            "outbound",
+            "desk-1001",
+            "sip:1005@pbx.example.test",
+            None,
+            12 * 24 * 60,
+            0,
+            json!({}),
+        ),
+        hist(
+            "missed",
+            "inbound",
+            "desk-1001",
+            "sip:anonymous@anonymous.invalid",
+            Some("Anonymous"),
+            12 * 24 * 60 + 300,
+            0,
+            json!({}),
+        ),
+    ]
+}
+
+/// A snapshot whose history counters match [`recent_calls`]: one missed call not seen yet.
+pub(crate) fn recents_scenario() -> Snapshot {
+    let calls = recent_calls();
+    let mut s = base_snapshot();
+    s.history = siple_core::history::HistorySummary {
+        enabled: true,
+        rev: 7,
+        total: calls.len(),
+        unseen_missed: 1,
+        // Everything but the newest missed call was seen.
+        seen_through: calls[1].id,
+    };
+    s
+}
+
+/// The Recent calls view open and answered with [`recent_calls`] (the reply the engine would give).
+fn open_recents(h: &mut Harness<'_, TestApp>) {
+    h.state_mut().state.recents.open = true;
+    h.run();
+    let calls = recent_calls();
+    let generation = h.state().state.recents.generation;
+    h.state_mut()
+        .state
+        .recents
+        .on_reply(crate::ui::rpc::RpcReply {
+            tag: crate::ui::rpc::RpcTag::HistoryList {
+                generation,
+                append: false,
+            },
+            result: Ok(serde_json::json!({
+                "entries": calls.iter().map(|e| e.to_api()).collect::<Vec<_>>(),
+                "total": calls.len(),
+                "next_cursor": null,
+                "enabled": true,
+            })),
+        });
+}
+
 // ---- harness ---------------------------------------------------------------------------------
 
 struct TestApp {
@@ -491,6 +708,7 @@ impl eframe::App for TestApp {
         let vm = ViewModel {
             snap: &self.snap,
             now: now(),
+            tz: crate::ui::Tz::utc(),
             config_path: &self.config_path,
             has_log_dir: true,
             notice: self.notice.as_ref(),
@@ -649,6 +867,38 @@ fn visual_blf_list() {
 }
 
 #[test]
+fn visual_recents() {
+    render_all("recents", recents_scenario, open_recents);
+}
+
+#[test]
+fn visual_recents_empty_and_off() {
+    render_all(
+        "recents_off",
+        || {
+            let mut s = base_snapshot();
+            s.history.enabled = false;
+            s
+        },
+        |h| {
+            h.state_mut().state.recents.open = true;
+            h.run();
+            let generation = h.state().state.recents.generation;
+            h.state_mut()
+                .state
+                .recents
+                .on_reply(crate::ui::rpc::RpcReply {
+                    tag: crate::ui::rpc::RpcTag::HistoryList {
+                        generation,
+                        append: false,
+                    },
+                    result: Ok(serde_json::json!({"entries": [], "total": 0, "next_cursor": null})),
+                });
+        },
+    );
+}
+
+#[test]
 fn visual_config_error() {
     render_all("config_error", config_error, |h| {
         h.state_mut().notice = Some(crate::snapshot::Notice::plain(
@@ -748,6 +998,25 @@ fn visual_settings_extensions() {
     render_wn("settings_extensions", base_snapshot, |h| {
         open_settings(h, crate::ui::settings::Section::Extensions);
     });
+}
+
+#[test]
+fn visual_settings_calls() {
+    render_wn(
+        "settings_calls",
+        || {
+            let mut s = recents_scenario();
+            let mut cfg = (*s.cfg).clone();
+            // A limit that is no preset: the drop-down says it was set in the file.
+            cfg.history.max_entries = 3000;
+            s.cfg = std::sync::Arc::new(cfg);
+            s
+        },
+        |h| {
+            open_settings(h, crate::ui::settings::Section::Calls);
+            h.state_mut().state.settings.confirm_clear_history = true;
+        },
+    );
 }
 
 #[test]

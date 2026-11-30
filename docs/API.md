@@ -185,7 +185,7 @@ Two ways to consume them:
 | `call.reconnected` | account, call | `{call_id}`: the peer accepted the re-INVITE; the call runs on the new path (hold direction and SRTP keys kept) |
 | `call.media` | account, call | negotiated media: `{codec, pt, clock_rate, ptime_ms, srtp_suite, remote_rtp, rfc4733, rtcp_mux}` |
 | `call.dtmf` | account, call | `{digit, duration_ms, via: rfc4733\|info\|inband}` (digits we **received**) |
-| `call.rejected` | account, call? | `{from, code, reason}`: an inbound call we rejected (`reason:"dnd"`, busy, ...) |
+| `call.rejected` | account, call? | `{from, from_display, code, reason}`: an inbound call we rejected (`reason:"dnd"`, busy, ...); `from_display` is the caller's name when the From header had one |
 | `call.refer_received` | account, call | `{refer_to, referred_by, replaces}`: remote asked us to transfer |
 | `call.transfer_progress` | account, call | `{code, reason, final}`: NOTIFY sipfrag progress of a transfer we started (100, 180, ..., final 2xx or failure) |
 | `transfer.session` | account, call (the original) | `{session}`: a transfer session changed phase or any other field (see *Transfer sessions*) |
@@ -194,6 +194,10 @@ Two ways to consume them:
 | `call.record_finished` | account, call | `{path}` (WAV closed) |
 | `call.play_finished` | account, call | `{play_id, reason, played_ms, rx_ms, barge_in_rx_ms?}` (`barge_in_rx_ms` only for `barge_in`: where the interruption began): one per `call.play`/`call.say` (see *Audio for agents*) |
 | `call.stream` | account, call | `{stream_id, state: open\|closed, rx, tx, sample_rate, encoding, reason? (closed only)}`: a `call.stream` attached or ended |
+| `history.added` | account, call | the new call-history entry, same shape as in `history.list` (see *Call history*) |
+| `history.updated` | account, call | the entry again, same shape, after it changed: a blind transfer whose result arrived after the transferee hung up first turns `answered` into `transferred` |
+| `history.removed` | account? | `{reason: delete\|clear\|retention, count, ids? (delete), account?, before? (clear)}` |
+| `history.seen` | | `{seen_through, unseen_missed}`: the missed-call marker moved |
 | `config.applied` | | `{summary:[...], source}`: a config change was applied |
 | `config.error` | | `{path, stage: load\|apply, errors:[...]}`: rejected / partly failed; the last good config stays |
 | `audio.devices_changed` | | the new audio device state (same shape as `audio.devices`) |
@@ -220,6 +224,35 @@ the call was retried once with plain RTP.
 agent request, the app shows a badge on the call (and on its line in the rail), a banner under the header on every
 screen, and a line in the tray menu and tooltip: "Agent listening", "Agent transcribing" or, for a recording, "Recording"
 (the recording may come from the user's own config, so the label does not say "Agent").
+
+## Call history
+
+Every finished call becomes one entry in `history.jsonl` next to `config.toml` (see `[history]` in CONFIG.md for the file, the
+limits and privacy). `history.list` reads it newest first; `history.delete`, `history.clear` and `history.mark_seen` change it.
+Automation calls are recorded too: set `[history] enabled = false` on automation profiles.
+
+| `outcome` | Meaning |
+|---|---|
+| `answered`, `transferred` | Answered (and then handed over by a transfer, with `transferred_to`) |
+| `missed`, `refused` | Incoming calls you did not get: not answered, or refused for DND / the line limit (`refused: dnd\|max_calls`) |
+| `declined`, `answered_elsewhere` | We declined it, or the other side declined ours; another device took it |
+| `busy`, `no_answer`, `cancelled`, `failed` | Outbound calls that did not connect (`end.problem` says why for `failed`) |
+
+- **Ordering.** The entry is stored before the call's `call.state` ended event is logged, and `history.added` follows that
+  event with the same `call_id`. After you see `call.state` ended, `history.list` already has the entry. In rare cases the outcome is amended afterwards (`history.updated`). `call.wait_for` can
+  return a moment earlier, so wait for `history.added` instead.
+- **Entries.** `callback` is what to pass as `call.dial`'s `target` (on the same account) to call back; `null` when the number
+  was withheld. `sip_call_id` works with `call.sip_trace` while the trace is kept. `target` is the URI as dialed (outbound);
+  `remote_uri` is the final identity (after a redirect or a P-Asserted-Identity).
+- **Paging.** `limit` (default 50, max 500; 0 = counts only) and `next_cursor` / `cursor`. `total` counts all matches.
+  Filters `direction`, `outcome` (one or a list), `account`, `query` (name, address or number; digits also match numbers
+  written with separators), `since` (inclusive) and `until` (exclusive), as RFC 3339 times on `started_at`, combine with AND.
+- **Deleting.** `history.delete {ids}` and `history.clear {account?, before?, all?}` rewrite the file before they return;
+  `persisted: false` plus `error` means the rewrite failed (it is retried). `history.clear {}` is refused: say `all: true`.
+  Neither can be undone, and neither is retried by the client library.
+- **Missed-call badge.** `unseen_missed` counts `missed` and `refused` entries newer than `seen_through`. `history.mark_seen
+  {through_id?}` moves the marker (never backwards; kept across restarts) and emits `history.seen`.
+- **Settings.** `config.edit set_section history enabled|retention_days|max_entries`. Lowering a limit deletes at once.
 
 ## Testing an account and keyring passwords
 
@@ -671,7 +704,7 @@ Offline helpers (no instance needed): `siple-cli methods [--markdown|--json]` pr
 
 # Method reference
 
-Generated by `siple-cli methods --markdown` (82 methods). Params objects reject unknown fields.
+Generated by `siple-cli methods --markdown` (86 methods). Params objects reject unknown fields.
 Account ids come from the config; call ids look like `c1`, `c2`.
 
 ### `hello`
@@ -1366,7 +1399,7 @@ Params: none.
 
 ### `config.edit`
 
-Changes config.toml with typed edits, then reloads it (the same path as an external edit: hot options apply at once, account changes re-register or rebuild as needed). Comments, key order and layout of the file are preserved; only the named keys change. All edits apply together or none do. Params {base_hash?, edits[]}: with `base_hash` (the `hash` of `config.view`) the call fails with invalid_state, data.reason `conflict` and data.current_hash when the file changed since it was read. Result {applied, hash, report, event_seq}: `hash` is the new base_hash, `report` the reload report {applied, changed, summary, errors}. Errors: invalid_params with data.reason `invalid` and data.errors [{path, message}] when an edit is wrong or the edited file would not validate (nothing is written); invalid_state with data.reason `file_invalid` when the file on disk does not parse (edits are refused until it is fixed; a file that parses but fails validation can still be edited, as long as the edited result validates, so an edit can repair it, e.g. disable the bad account). A read-only file is refused with internal. An absent key whose new value equals the default is not written. Edit objects, each with an `op`: {op:set_account, id, field, value} | {op:reset_account, id, field} (removes the key) | {op:add_account, draft:{id, fields:{field: value}}, replace_example?:bool} (`replace_example` replaces the shipped, untouched `example` account) | {op:remove_account, id} | {op:move_account, id, index} (moves the account to 0-based position `index` in the account list, which is the display order; an index past the end means last; comments above it move with it) | {op:rename_account, from, to} | {op:set_blf, account, entries:[{uri, label, group?, pickup?, pickup_prefix?, pickup_target?}]} (replaces the list; entries matched by uri keep their comments; an empty optional key, or pickup "" for inherit, is removed from the file) | {op:set_section, section, key, value} | {op:reset_section, section, key}. Account fields: enabled, profile, display_name, username, auth_username, password, password_store (file|keyring: with keyring the password lives in the system credential store and `password` must be empty; switching moves the existing password along), domain, registrar, outbound_proxy, transport (udp|tcp|tls|auto: SRV _sips._tcp &gt; _sip._tcp &gt; _sip._udp, else UDP 5060), local_port, tls_verify, tls_fingerprint, srtp (off|optional|mandatory), dnd, auto_answer, answer_delay_ms, allow_intercom, auto_hold, mwi (subscribe|unsolicited|off), sip_trace, pickup (off|prefix|replaces), pickup_prefix, pickup_replaces_target (caller|monitored). Sections: calls, ui (also `shortcuts.<action>`), network, logging, audio, general (only user_agent and log_level; log_dir, log_retention_days and reconfig_force are file-only), updates (check, channel: stable|prerelease; `reset_section` channel restores the automatic choice); `config.view` lists their keys under `editable`. Values are plain booleans, integers or strings, checked per field; unknown sections and keys are rejected. Everything else (extra_headers, [media], [speech], [control], ...) stays file-only.
+Changes config.toml with typed edits, then reloads it (the same path as an external edit: hot options apply at once, account changes re-register or rebuild as needed). Comments, key order and layout of the file are preserved; only the named keys change. All edits apply together or none do. Params {base_hash?, edits[]}: with `base_hash` (the `hash` of `config.view`) the call fails with invalid_state, data.reason `conflict` and data.current_hash when the file changed since it was read. Result {applied, hash, report, event_seq}: `hash` is the new base_hash, `report` the reload report {applied, changed, summary, errors}. Errors: invalid_params with data.reason `invalid` and data.errors [{path, message}] when an edit is wrong or the edited file would not validate (nothing is written); invalid_state with data.reason `file_invalid` when the file on disk does not parse (edits are refused until it is fixed; a file that parses but fails validation can still be edited, as long as the edited result validates, so an edit can repair it, e.g. disable the bad account). A read-only file is refused with internal. An absent key whose new value equals the default is not written. Edit objects, each with an `op`: {op:set_account, id, field, value} | {op:reset_account, id, field} (removes the key) | {op:add_account, draft:{id, fields:{field: value}}, replace_example?:bool} (`replace_example` replaces the shipped, untouched `example` account) | {op:remove_account, id} | {op:move_account, id, index} (moves the account to 0-based position `index` in the account list, which is the display order; an index past the end means last; comments above it move with it) | {op:rename_account, from, to} | {op:set_blf, account, entries:[{uri, label, group?, pickup?, pickup_prefix?, pickup_target?}]} (replaces the list; entries matched by uri keep their comments; an empty optional key, or pickup "" for inherit, is removed from the file) | {op:set_section, section, key, value} | {op:reset_section, section, key}. Account fields: enabled, profile, display_name, username, auth_username, password, password_store (file|keyring: with keyring the password lives in the system credential store and `password` must be empty; switching moves the existing password along), domain, registrar, outbound_proxy, transport (udp|tcp|tls|auto: SRV _sips._tcp &gt; _sip._tcp &gt; _sip._udp, else UDP 5060), local_port, tls_verify, tls_fingerprint, srtp (off|optional|mandatory), dnd, auto_answer, answer_delay_ms, allow_intercom, auto_hold, mwi (subscribe|unsolicited|off), sip_trace, pickup (off|prefix|replaces), pickup_prefix, pickup_replaces_target (caller|monitored). Sections: calls, history (enabled, retention_days, max_entries; lowering a limit deletes older calls at once), ui (also `shortcuts.<action>`), network, logging, audio, general (only user_agent and log_level; log_dir, log_retention_days and reconfig_force are file-only), updates (check, channel: stable|prerelease; `reset_section` channel restores the automatic choice); `config.view` lists their keys under `editable`. Values are plain booleans, integers or strings, checked per field; unknown sections and keys are rejected. Everything else (extra_headers, [media], [speech], [control], ...) stays file-only.
 
 | Param | Type | Required | Description |
 |---|---|---|---|
@@ -1643,6 +1676,7 @@ Changes config.toml with typed edits, then reloads it (the same path as an exter
               "section": {
                 "enum": [
                   "calls",
+                  "history",
                   "ui",
                   "network",
                   "logging",
@@ -1681,6 +1715,7 @@ Changes config.toml with typed edits, then reloads it (the same path as an exter
               "section": {
                 "enum": [
                   "calls",
+                  "history",
                   "ui",
                   "network",
                   "logging",
@@ -3766,6 +3801,203 @@ Params: none.
 {
   "additionalProperties": false,
   "properties": {},
+  "type": "object"
+}
+```
+
+</details>
+
+### `history.list`
+
+Call history, newest first (by start time): one entry per finished call, and per incoming call refused for do-not-disturb or the line limit. Filters combine with AND; `outcome` takes one value or a list (`["missed","refused"]` = calls you did not get). `query` matches name, address and number case-insensitively; digits also match numbers written with separators. Entry: {id, direction, outcome (answered|transferred|missed|refused|declined|answered_elsewhere|busy|no_answer|cancelled|failed), account, account_name, local_uri, remote_uri, remote_display, target (outbound: as dialed), callback (pass as `call.dial` target on the same account to call back; null when the number was withheld), started_at, answered_at, ended_at, ring_secs, talk_secs, end {code, reason, by, cause, q850_cause, problem?}, via (consult|refer|replaces|null), transferred_to, refused (dnd|max_calls|null), sip_call_id (works with `call.sip_trace` while the trace is kept)}. The entry is in the list before its call's `call.state` ended event is logged, and `history.added` follows that event. `call.wait_for` can return a moment earlier, so wait for `history.added`. A transfer whose result arrives after the call ended amends the entry (`answered` becomes `transferred`) and emits `history.updated`. `limit` 0 returns only the counts; `next_cursor` (null on the last page) goes into `cursor` for the next page. Result {entries, total (matches, ignoring `cursor`), next_cursor, enabled, unseen_missed, seen_through, rev, error? (the file could not be read: the list is in memory only), event_seq}. Stored locally in history.jsonl; kept per [history] retention_days / max_entries.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `account` | string | no | Account id. |
+| `cursor` | string | no | `next_cursor` of the previous page. |
+| `direction` | inbound \| outbound | no |  |
+| `limit` | integer | no | Default 50; 0 = counts only. |
+| `outcome` | {"description":"One outcome or a list of them.","oneOf":[{"enum":["answered","transferred","missed","refused","declined","answered_elsewhere","busy","no_answer","cancelled","failed"],"type":"string"},{"items":{"enum":["answered","transferred","missed","refused","declined","answered_elsewhere","busy","no_answer","cancelled","failed"],"type":"string"},"minItems":1,"type":"array"}]} | no | One outcome or a list of them. |
+| `query` | string | no | Name, address or number. |
+| `since` | string | no | RFC 3339; entries that started at or after it. |
+| `until` | string | no | RFC 3339; entries that started before it. |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "account": {
+      "description": "Account id.",
+      "type": "string"
+    },
+    "cursor": {
+      "description": "`next_cursor` of the previous page.",
+      "type": "string"
+    },
+    "direction": {
+      "enum": [
+        "inbound",
+        "outbound"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "description": "Default 50; 0 = counts only.",
+      "maximum": 500,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "outcome": {
+      "description": "One outcome or a list of them.",
+      "oneOf": [
+        {
+          "enum": [
+            "answered",
+            "transferred",
+            "missed",
+            "refused",
+            "declined",
+            "answered_elsewhere",
+            "busy",
+            "no_answer",
+            "cancelled",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "items": {
+            "enum": [
+              "answered",
+              "transferred",
+              "missed",
+              "refused",
+              "declined",
+              "answered_elsewhere",
+              "busy",
+              "no_answer",
+              "cancelled",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      ]
+    },
+    "query": {
+      "description": "Name, address or number.",
+      "maxLength": 128,
+      "type": "string"
+    },
+    "since": {
+      "description": "RFC 3339; entries that started at or after it.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "until": {
+      "description": "RFC 3339; entries that started before it.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+### `history.delete`
+
+Deletes entries by id. The file is rewritten without them before the call returns (`persisted: false` and `error` when that failed; it is retried). Unknown ids are listed in `missing`. Cannot be undone. Emits `history.removed`. Result {deleted, missing, persisted, error?, event_seq}.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `ids` | array | yes |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "ids": {
+      "items": {
+        "minimum": 1,
+        "type": "integer"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "ids"
+  ],
+  "type": "object"
+}
+```
+
+</details>
+
+### `history.clear`
+
+Deletes the entries of `account`, those that started before `before`, both (AND), or with `all: true` everything (`all` is required without a filter, and not allowed with one). The file is rewritten before the call returns. Cannot be undone. Emits `history.removed`. Result {deleted, persisted, error?, event_seq}.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `account` | string | no | Account id. |
+| `all` | {"const":true,"description":"Delete everything."} | no | Delete everything. |
+| `before` | string | no | RFC 3339; entries that started before it. |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "account": {
+      "description": "Account id.",
+      "type": "string"
+    },
+    "all": {
+      "const": true,
+      "description": "Delete everything."
+    },
+    "before": {
+      "description": "RFC 3339; entries that started before it.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+</details>
+
+### `history.mark_seen`
+
+Marks missed and refused calls up to `through_id` (default: newest) as seen. `unseen_missed` (the missed-call badge) counts only newer ones. Never moves backwards; remembered across restarts. Emits `history.seen` when the marker moved. Result {seen_through, unseen_missed, event_seq}.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `through_id` | integer | no |  |
+
+<details><summary>JSON Schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "through_id": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
   "type": "object"
 }
 ```

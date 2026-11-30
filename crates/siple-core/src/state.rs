@@ -114,7 +114,18 @@ struct StateFile {
     /// reads this to confirm the version, announce it and remove what the swap left behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_installed: Option<InstalledUpdate>,
+    /// Call history: missed calls with an id up to this one are seen (the missed-call badge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_seen_through: Option<u64>,
+    /// Call history: the highest entry id ever handed out, kept when entries are deleted so ids
+    /// are never reused (even after a restart with the clock stepped back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_last_id: Option<u64>,
 }
+
+/// Serializes every state-file read-modify-write in this process (the GUI, the update checker
+/// and the history writer each open their own [`StateStore`]).
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The record of an installed update (`[update_installed]` in `state.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,12 +349,7 @@ impl StateStore {
 
     /// Records that the first-run wizard was finished or skipped.
     pub fn set_first_run_completed(&self) -> io::Result<()> {
-        let snapshot = {
-            let mut d = self.lock();
-            d.first_run_completed = true;
-            d.clone()
-        };
-        self.write(&snapshot)
+        self.update(|d| d.first_run_completed = true)
     }
 
     /// The remembered GUI panel choices.
@@ -357,17 +363,14 @@ impl StateStore {
 
     /// Remembers the GUI panel choices (`None` leaves a slot as it is).
     pub fn set_gui_panels(&self, panels: GuiPanels) -> io::Result<()> {
-        let snapshot = {
-            let mut d = self.lock();
+        self.update(|d| {
             if let Some(v) = panels.lines_collapsed {
                 d.gui_lines_collapsed = Some(v);
             }
             if let Some(v) = panels.extensions_open {
                 d.gui_extensions_open = Some(v);
             }
-            d.clone()
-        };
-        self.write(&snapshot)
+        })
     }
 
     /// Whether the first-close tray notice was already shown.
@@ -379,16 +382,15 @@ impl StateStore {
     /// flag (the notice is due), `false` when it was already set or the file cannot be written
     /// (then the notice is skipped rather than repeated on every close).
     pub fn mark_tray_hint_shown(&self) -> bool {
-        let snapshot = {
-            let mut d = self.lock();
-            if d.tray_hint_shown {
-                return false;
+        let mut set = false;
+        let r = self.update(|d| {
+            if !d.tray_hint_shown {
+                d.tray_hint_shown = true;
+                set = true;
             }
-            d.tray_hint_shown = true;
-            d.clone()
-        };
-        match self.write(&snapshot) {
-            Ok(()) => true,
+        });
+        match r {
+            Ok(()) => set,
             Err(e) => {
                 tracing::warn!("cannot update {}: {e}", self.path.display());
                 false
@@ -405,13 +407,10 @@ impl StateStore {
     /// Removes the legacy device data and rewrites (or, when nothing else is left, deletes) the
     /// file.
     pub fn clear_legacy(&self) -> io::Result<()> {
-        let snapshot = {
-            let mut d = self.lock();
+        self.update(|d| {
             d.audio = LegacySlots::default();
             d.config_seen = LegacySlots::default();
-            d.clone()
-        };
-        self.write(&snapshot)
+        })
     }
 
     /// The release version the user skipped in the update pill, if any.
@@ -421,12 +420,7 @@ impl StateStore {
 
     /// Remembers (or, with `None`, forgets) the skipped release version.
     pub fn set_skipped_update(&self, version: Option<&str>) -> io::Result<()> {
-        let snapshot = {
-            let mut d = self.lock();
-            d.skipped_update = version.map(str::to_string);
-            d.clone()
-        };
-        self.write(&snapshot)
+        self.update(|d| d.skipped_update = version.map(str::to_string))
     }
 
     /// When the update check last succeeded without finding a newer release.
@@ -459,18 +453,44 @@ impl StateStore {
         self.update(|d| d.update_installed = rec)
     }
 
-    /// Changes the state and rewrites the file when something differs.
+    /// Call history: the id of the newest entry whose missed calls the user has seen.
+    pub fn history_seen_through(&self) -> Option<u64> {
+        self.lock().history_seen_through
+    }
+
+    /// Records [`StateStore::history_seen_through`]; never moves backwards.
+    pub fn set_history_seen_through(&self, id: u64) -> io::Result<()> {
+        self.update(|d| d.history_seen_through = Some(d.history_seen_through.unwrap_or(0).max(id)))
+    }
+
+    /// Call history: the highest entry id ever handed out.
+    pub fn history_last_id(&self) -> Option<u64> {
+        self.lock().history_last_id
+    }
+
+    /// Records [`StateStore::history_last_id`]; never moves backwards.
+    pub fn set_history_last_id(&self, id: u64) -> io::Result<()> {
+        self.update(|d| d.history_last_id = Some(d.history_last_id.unwrap_or(0).max(id)))
+    }
+
+    /// Changes the state and rewrites the file when something differs. The file is re-read
+    /// under a process-wide lock first, so concurrent writers (each with its own store) never
+    /// overwrite each other's keys with stale data.
     fn update(&self, f: impl FnOnce(&mut StateFile)) -> io::Result<()> {
-        let snapshot = {
-            let mut d = self.lock();
-            let before = toml::to_string(&*d).ok();
-            f(&mut d);
-            if toml::to_string(&*d).ok() == before {
-                return Ok(());
-            }
-            d.clone()
+        let _w = WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cur = match fs::read_to_string(&self.path) {
+            Ok(text) => toml::from_str::<StateFile>(&text).unwrap_or_else(|_| self.lock().clone()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => StateFile::default(),
+            Err(_) => self.lock().clone(),
         };
-        self.write(&snapshot)
+        let before = toml::to_string(&cur).ok();
+        f(&mut cur);
+        let changed = toml::to_string(&cur).ok() != before;
+        *self.lock() = cur.clone();
+        if !changed {
+            return Ok(());
+        }
+        self.write(&cur)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, StateFile> {
@@ -590,6 +610,40 @@ mod tests {
         );
         s.set_last_update_check(None).unwrap();
         assert_eq!(StateStore::open(dir.path()).last_update_check(), None);
+    }
+
+    #[test]
+    fn stale_stores_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = StateStore::open(dir.path());
+        let b = StateStore::open(dir.path());
+        a.set_history_seen_through(10).unwrap();
+        // `b` was opened before and knows nothing of the marker; its write must keep it.
+        b.set_skipped_update(Some("9.9.9")).unwrap();
+        let c = StateStore::open(dir.path());
+        assert_eq!(c.history_seen_through(), Some(10));
+        assert_eq!(c.skipped_update().as_deref(), Some("9.9.9"));
+        // The marker and the id high-water never move backwards.
+        b.set_history_seen_through(3).unwrap();
+        b.set_history_last_id(50).unwrap();
+        a.set_history_last_id(20).unwrap();
+        let c = StateStore::open(dir.path());
+        assert_eq!(
+            (c.history_seen_through(), c.history_last_id()),
+            (Some(10), Some(50))
+        );
+    }
+
+    #[test]
+    fn history_seen_through_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = StateStore::open(dir.path());
+        assert_eq!(s.history_seen_through(), None);
+        s.set_history_seen_through(42).unwrap();
+        assert_eq!(
+            StateStore::open(dir.path()).history_seen_through(),
+            Some(42)
+        );
     }
 
     #[test]

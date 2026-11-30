@@ -5,7 +5,9 @@ use eframe::egui::{self, RichText};
 use serde_json::Value;
 use siple_core::config::edit::EditValue;
 
-use super::super::form::{choice_row, group, info_row, int_row, small_button, toggle_row};
+use super::super::form::{
+    choice_row, group, info_row, int_choice_row, int_row, message_box, small_button, toggle_row,
+};
 use super::super::rpc::{self, RpcTag};
 use super::super::{Cx, UiAction, UiState};
 use super::accounts::FILE_ONLY_ACCOUNT_KEYS;
@@ -53,7 +55,7 @@ pub(super) fn sec_choice(
     }
 }
 
-pub(super) fn calls(ui: &mut egui::Ui, cx: &Cx, out: &mut Vec<UiAction>) {
+pub(super) fn calls(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>) {
     let p = cx.p;
     let v = serde_json::to_value(&cx.vm.snap.cfg.calls).unwrap_or(Value::Null);
     group(ui, p, "Lines", |ui| {
@@ -91,6 +93,107 @@ pub(super) fn calls(ui: &mut egui::Ui, cx: &Cx, out: &mut Vec<UiAction>) {
             "",
             &v,
         );
+    });
+    call_history(ui, cx, st, out);
+}
+
+/// Retention presets of "Keep calls for" (days; 0 = no limit).
+const KEEP_DAYS: &[(i64, &str)] = &[
+    (30, "30 days"),
+    (90, "90 days"),
+    (180, "180 days"),
+    (365, "1 year"),
+    (730, "2 years"),
+    (0, "No time limit"),
+];
+/// Presets of "Keep at most".
+const KEEP_CALLS: &[(i64, &str)] = &[
+    (500, "500 calls"),
+    (1000, "1,000 calls"),
+    (2000, "2,000 calls"),
+    (5000, "5,000 calls"),
+    (10000, "10,000 calls"),
+];
+
+/// The Recent calls settings: recording, how long and how many calls are kept, and clearing.
+/// Presets rather than free numbers: lowering a limit deletes calls at once.
+fn call_history(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>) {
+    let p = cx.p;
+    let h = &cx.vm.snap.cfg.history;
+    let v = serde_json::to_value(h).unwrap_or(Value::Null);
+    group(ui, p, "Call history", |ui| {
+        sec_toggle(
+            ui,
+            p,
+            out,
+            "history",
+            "enabled",
+            "Keep a call history",
+            "Finished and missed calls are listed under Recent. They stay on this computer.",
+            &v,
+        );
+        if let Some(n) = int_choice_row(
+            ui,
+            p,
+            "Keep calls for",
+            i64::from(h.retention_days),
+            KEEP_DAYS,
+            None,
+        ) {
+            out.push(rpc::set_section(
+                "history",
+                "retention_days",
+                EditValue::Int(n),
+            ));
+        }
+        if let Some(n) = int_choice_row(
+            ui,
+            p,
+            "Keep at most",
+            i64::from(h.max_entries),
+            KEEP_CALLS,
+            None,
+        ) {
+            out.push(rpc::set_section(
+                "history",
+                "max_entries",
+                EditValue::Int(n),
+            ));
+        }
+        ui.label(
+            RichText::new("Lowering a limit deletes older calls at once.")
+                .size(FS_SMALL)
+                .color(p.faint),
+        );
+        let total = cx.vm.snap.history.total;
+        info_row(
+            ui,
+            p,
+            "Stored",
+            &if total == 1 {
+                "1 call".to_string()
+            } else {
+                format!("{total} calls")
+            },
+        );
+        if st.settings.confirm_clear_history {
+            message_box(
+                ui,
+                p.warn,
+                &format!("Delete all {total} calls from the history? This cannot be undone."),
+            );
+            ui.horizontal(|ui| {
+                if small_button(ui, p, "Delete", true).clicked() {
+                    out.push(rpc::history_clear_all_settings());
+                    st.settings.confirm_clear_history = false;
+                }
+                if small_button(ui, p, "Cancel", true).clicked() {
+                    st.settings.confirm_clear_history = false;
+                }
+            });
+        } else if small_button(ui, p, "Clear call history\u{2026}", total > 0).clicked() {
+            st.settings.confirm_clear_history = true;
+        }
     });
 }
 

@@ -234,6 +234,7 @@ impl Config {
         v.media(&self.media);
         v.speech(&self.speech);
         v.calls(&self.calls);
+        v.history(&self.history);
         v.ui(&self.ui);
         v.accounts(&self.accounts);
         if v.issues.is_empty() {
@@ -351,6 +352,15 @@ impl Validator {
                 "calls.decline_code",
                 "must be a SIP status code between 400 and 699",
             );
+        }
+    }
+
+    fn history(&mut self, h: &HistoryConfig) {
+        if h.retention_days > 3650 {
+            self.err("history.retention_days", "must be at most 3650");
+        }
+        if !(10..=50_000).contains(&h.max_entries) {
+            self.err("history.max_entries", "must be between 10 and 50000");
         }
     }
 
@@ -1570,6 +1580,34 @@ session_timers = false
     }
 
     #[test]
+    fn history_defaults_and_ranges() {
+        let d = Config::default().history;
+        assert!(d.enabled);
+        assert_eq!((d.retention_days, d.max_entries), (90, 2000));
+        let c = Config::parse("[history]\nenabled = false\nretention_days = 0\nmax_entries = 10\n")
+            .unwrap();
+        assert!(!c.history.enabled);
+        assert_eq!(c.validate(), Ok(()));
+        assert!(Config::parse("[history]\nbogus = 1\n").is_err());
+        let mut c = Config::default();
+        for ok in [0, 90, 3650] {
+            c.history.retention_days = ok;
+            assert_eq!(c.validate(), Ok(()), "{ok}");
+        }
+        c.history.retention_days = 3651;
+        assert!(has(&c, "history.retention_days"));
+        c.history.retention_days = 90;
+        for ok in [10, 2000, 50_000] {
+            c.history.max_entries = ok;
+            assert_eq!(c.validate(), Ok(()), "{ok}");
+        }
+        for bad in [0, 9, 50_001] {
+            c.history.max_entries = bad;
+            assert!(has(&c, "history.max_entries"), "{bad}");
+        }
+    }
+
+    #[test]
     fn rx_history_range() {
         let mut c = Config::default();
         for ok in [5, 60, 600] {
@@ -1782,6 +1820,7 @@ session_timers = false
         assert_eq!(ex.speech, d.speech);
         assert_eq!(ex.updates, d.updates);
         assert_eq!(ex.calls, d.calls);
+        assert_eq!(ex.history, d.history);
         assert_eq!(ex.ui, d.ui);
         // The sample account differs from defaults only in identity and `enabled`.
         let a = AccountConfig {

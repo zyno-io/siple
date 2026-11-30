@@ -69,13 +69,16 @@ pub(crate) fn take(ctx: &egui::Context, overrides: &BTreeMap<String, String>, s:
 
 /// The line DTMF goes to: the selected line when the stage shows it and it is Active.
 fn dtmf_target<'a>(cx: &Cx<'a>, st: &UiState) -> Option<&'a siple_sip::CallInfo> {
-    let stage_shown = !(cx.mode == LayoutMode::Narrow && cx.ext_open(st));
+    let ext_tab = cx.mode == LayoutMode::Narrow && cx.ext_open(st);
+    let stage_shown = !ext_tab && !st.recents.open;
     cx.selected(st)
         .filter(|c| stage_shown && c.state == CallState::Active)
 }
 
 /// Opens (if collapsed) and focuses the dial field.
 fn show_dial(cx: &Cx, st: &mut UiState) {
+    // The dial field is on the stage, which Recent calls replaces.
+    st.recents.open = false;
     // With no line the idle stage already shows the field; elsewhere "New call" opens it.
     if cx.selected(st).is_some() || (cx.mode == LayoutMode::Narrow && cx.ext_open(st)) {
         rail::open_new_call(cx, st);
@@ -119,6 +122,8 @@ fn run(ctx: &egui::Context, cx: &Cx, st: &mut UiState, s: Shortcut, out: &mut Ve
         Shortcut::Hold => out.extend(selected.and_then(|c| stage::hold_action(session, c))),
         Shortcut::Transfer => {
             if let Some(c) = selected.filter(|c| stage::can_transfer(session, c)) {
+                // The composer is on the stage, which Recent calls replaces.
+                st.recents.open = false;
                 stage::open_composer(st, c);
                 // The composer's field takes the keyboard; Enter must not reach the dial field.
                 ctx.memory_mut(|m| {

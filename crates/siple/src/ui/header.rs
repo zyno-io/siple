@@ -28,7 +28,10 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<U
         // Brand mark: the app icon itself (same tile, same handset).
         brand_mark(ui, 26.0);
         ui.add_space(2.0);
-        ui.label(strong(crate::APP_TITLE, FS_TITLE).color(p.text));
+        // Narrow: the mark alone; the header has no room for the name next to the Recent button.
+        if !compact {
+            ui.label(strong(crate::APP_TITLE, FS_TITLE).color(p.text));
+        }
         ui.add_space(8.0);
         if cx.vm.snap.accounts.is_empty() {
             ui.label(RichText::new("No accounts").size(FS_SMALL).color(p.muted));
@@ -40,6 +43,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<U
             // Right to left: the extensions chevron sits at the far right, above the panel it toggles.
             ext_toggle(ui, cx, st);
             settings_button(ui, cx, st);
+            recents_toggle(ui, cx, st);
             voicemail(ui, cx);
             update_pill(ui, cx, st, out);
         });
@@ -55,6 +59,87 @@ fn settings_button(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Settings"));
     if r.clicked() {
         st.settings.open = true;
+    }
+}
+
+/// "Recent": opens (or closes) the Recent calls view in the stage's place, with the number of
+/// missed calls not seen yet. Narrow: the extensions tab closes, because both fill the stage.
+fn recents_toggle(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState) {
+    let p = cx.p;
+    let open = st.recents.open;
+    let n = cx.vm.snap.history.unseen_missed;
+    let ink = if n > 0 { p.err.ink } else { p.text };
+    let fill = if n > 0 {
+        p.err.soft
+    } else {
+        Color32::TRANSPARENT
+    };
+    let narrow = cx.mode == LayoutMode::Narrow;
+    let b = if narrow {
+        // No room for the word: the glyph, with the count of missed calls as a badge on it.
+        egui::Button::new(icon(ic::PHONE_INCOMING, 15.0).color(if n > 0 {
+            p.err.ink
+        } else {
+            p.muted
+        }))
+    } else {
+        egui::Button::new(
+            RichText::new(if n > 0 {
+                format!("Recent {n}")
+            } else {
+                "Recent".to_string()
+            })
+            .size(FS_SMALL)
+            .color(ink),
+        )
+    }
+    .selected(open)
+    .fill(fill)
+    .corner_radius(CornerRadius::same(R_MD));
+    let r = ui
+        .scope(|ui| {
+            if narrow {
+                ui.spacing_mut().button_padding.x = 6.0;
+            }
+            ui.add(b)
+        })
+        .inner
+        .on_hover_text(if open {
+            "Close recent calls"
+        } else {
+            "Recent calls"
+        });
+    let label = match n {
+        0 => "Recent calls".to_string(),
+        n => format!("Recent calls, {n} missed"),
+    };
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, label.clone())
+    });
+    if narrow && n > 0 {
+        let c = r.rect.right_top() + egui::vec2(-3.0, 4.0);
+        let text = if n > 9 {
+            "9+".to_string()
+        } else {
+            n.to_string()
+        };
+        let g = ui.painter().layout_no_wrap(
+            text,
+            egui::FontId::new(FS_MICRO - 1.0, theme::semibold()),
+            Color32::WHITE,
+        );
+        let w = (g.size().x + 6.0).max(13.0);
+        let rect = egui::Rect::from_center_size(c, egui::vec2(w, 13.0));
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), p.err.led);
+        ui.painter()
+            .galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+    }
+    if r.clicked() {
+        st.recents.open = !open;
+        if st.recents.open && cx.mode == LayoutMode::Narrow {
+            st.ext_tab = false;
+        }
     }
 }
 
@@ -138,8 +223,10 @@ fn ext_toggle(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState) {
     });
     if r.clicked() {
         if narrow {
-            // The narrow tab is a transient view, not a saved panel choice.
+            // The narrow tab is a transient view, not a saved panel choice. It and Recent calls
+            // both replace the stage, so only one is open.
             st.ext_tab = !open;
+            st.recents.open = false;
         } else {
             st.set_ext_panel(!open);
         }

@@ -39,7 +39,7 @@ impl CallManager {
         &self,
         env: &AccountCalls,
         tx: &mut Transaction,
-        from: &str,
+        (from, from_display): (&str, Option<&str>),
         code: u16,
         reason: &str,
         headers: Vec<Header>,
@@ -49,6 +49,7 @@ impl CallManager {
         self.emit(SipEvent::CallRejected {
             account: env.account.clone(),
             from: from.to_string(),
+            from_display: from_display.map(str::to_string),
             code,
             reason: reason.to_string(),
             call_id: None,
@@ -97,8 +98,15 @@ impl CallManager {
             .collect();
         if !unsupported.is_empty() {
             let h = vec![Header::Other("Unsupported".into(), unsupported.join(", "))];
-            self.refuse(&env, &mut tx, &from_uri, 420, "unsupported_extension", h)
-                .await;
+            self.refuse(
+                &env,
+                &mut tx,
+                (&from_uri, from_display.as_deref()),
+                420,
+                "unsupported_extension",
+                h,
+            )
+            .await;
             return;
         }
 
@@ -110,7 +118,7 @@ impl CallManager {
                 self.refuse(
                     &env,
                     &mut tx,
-                    &from_uri,
+                    (&from_uri, from_display.as_deref()),
                     422,
                     "session_interval_too_small",
                     h,
@@ -126,8 +134,15 @@ impl CallManager {
             Some(v) => match self.match_replaces(&env.account, &v) {
                 Ok(c) => Some(c),
                 Err((code, reason)) => {
-                    self.refuse(&env, &mut tx, &from_uri, code, reason, vec![])
-                        .await;
+                    self.refuse(
+                        &env,
+                        &mut tx,
+                        (&from_uri, from_display.as_deref()),
+                        code,
+                        reason,
+                        vec![],
+                    )
+                    .await;
                     return;
                 }
             },
@@ -140,13 +155,27 @@ impl CallManager {
             } else {
                 486
             };
-            self.refuse(&env, &mut tx, &from_uri, code, "dnd", vec![])
-                .await;
+            self.refuse(
+                &env,
+                &mut tx,
+                (&from_uri, from_display.as_deref()),
+                code,
+                "dnd",
+                vec![],
+            )
+            .await;
             return;
         }
         if replace.is_none() && self.live_count(&env.account) >= cfg.max_calls as usize {
-            self.refuse(&env, &mut tx, &from_uri, 486, "max_calls", vec![])
-                .await;
+            self.refuse(
+                &env,
+                &mut tx,
+                (&from_uri, from_display.as_deref()),
+                486,
+                "max_calls",
+                vec![],
+            )
+            .await;
             return;
         }
 
@@ -157,7 +186,7 @@ impl CallManager {
                 self.refuse(
                     &env,
                     &mut tx,
-                    &from_uri,
+                    (&from_uri, from_display.as_deref()),
                     415,
                     "unsupported_media_type",
                     vec![],
@@ -167,8 +196,15 @@ impl CallManager {
             }
             SdpBody::Malformed(e) => {
                 tracing::debug!(error = %e, "malformed SDP offer");
-                self.refuse(&env, &mut tx, &from_uri, 400, "bad_sdp", vec![])
-                    .await;
+                self.refuse(
+                    &env,
+                    &mut tx,
+                    (&from_uri, from_display.as_deref()),
+                    400,
+                    "bad_sdp",
+                    vec![],
+                )
+                .await;
                 return;
             }
             _ => {}
@@ -196,8 +232,15 @@ impl CallManager {
             Ok(m) => m,
             Err(e) => {
                 tracing::error!(error = %e, "cannot create call media");
-                self.refuse(&env, &mut tx, &from_uri, 500, "media_error", vec![])
-                    .await;
+                self.refuse(
+                    &env,
+                    &mut tx,
+                    (&from_uri, from_display.as_deref()),
+                    500,
+                    "media_error",
+                    vec![],
+                )
+                .await;
                 return;
             }
         };
@@ -213,7 +256,7 @@ impl CallManager {
                     self.refuse(
                         &env,
                         &mut tx,
-                        &from_uri,
+                        (&from_uri, from_display.as_deref()),
                         code,
                         if code == 488 {
                             "not_acceptable"
@@ -522,7 +565,7 @@ impl Call {
                 "reject code {code} is not a 4xx-6xx status"
             )));
         }
-        let (dialog, from) = {
+        let (dialog, from, from_display) = {
             let g = self.lock();
             if self.direction != CallDirection::Inbound || g.info.state != CallState::Ringing {
                 return Err(self.state_err("call is not ringing"));
@@ -532,6 +575,7 @@ impl Call {
                     .clone()
                     .ok_or_else(|| self.state_err("no dialog"))?,
                 g.info.remote_uri.clone(),
+                g.info.remote_display.clone(),
             )
         };
         let status = StatusCode::from(code);
@@ -543,6 +587,7 @@ impl Call {
             self.emit(SipEvent::CallRejected {
                 account: self.account.clone(),
                 from,
+                from_display,
                 code,
                 reason: "user".into(),
                 call_id: Some(self.id.clone()),

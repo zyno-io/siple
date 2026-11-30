@@ -50,7 +50,10 @@ Store editions (Mac App Store, Microsoft Store, Flathub) have their own page: [S
   unavailable where the portal is missing).
 - `[ui] reduced_motion = "system"` behaves like `off`: follow the OS setting.
 - Always-on-top and a compact mini window.
-- Call history (persisted, searchable, missed-call badge), also as suggestions in the transfer composer.
+- Call history follow-ups: suggestions from the history in the transfer composer; a tray, Dock or taskbar missed-call badge and
+  opening Recent calls from the missed-call toast; tagging directed pickups so their callback is right; rewriting history ids
+  on `rename_account`; a per-call opt-out on `call.dial`; multi-select delete; a `[ui.shortcuts]` action; `ui.set_panels` and
+  `ui.state` support for the view; history in the wizard's "Import from another Siple install".
 - Contacts: local, CardDAV, LDAP (rustls).
 - USB headset buttons (HID telephony page: hook, mute, ring LED) via `hidapi`.
 - Voicemail: dial the voicemail number from the MWI indicator and the tray menu (needs a per-account voicemail target, or

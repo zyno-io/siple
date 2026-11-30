@@ -65,6 +65,13 @@ hold_scope = "all"
 resume_after_failed_transfer = true
 decline_code = 486                    # SIP status sent when a call-waiting call is declined (400-699). Hot.
 
+[history]
+# Recent calls, stored on this computer in history.jsonl next to this file (mode 0600). One
+# entry per finished call and per incoming call refused for DND or the line limit. All hot.
+enabled = true                        # false stops recording; stored calls stay until they expire or are cleared
+retention_days = 90                   # forget calls older than this; 0 = no age limit (max_entries still applies)
+max_entries = 2000                    # keep at most this many calls (10..50000); lowering it deletes the oldest at once
+
 [ui]
 # Desktop UI settings. All hot; the Settings page of the GUI writes this table. A key you leave out
 # keeps the default shown here. The GUI reads them as the matching features arrive.

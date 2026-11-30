@@ -41,6 +41,13 @@ One process per instance, guarded by a lock file (`siple.lock`) in the config di
   non-blocking command senders.
 - **Audio device thread** (`audio/device_thread.rs`): owns the cpal streams; device lists and permission state are polled
   once a second by an engine task. `--no-audio` and `source`/`sink` of `silence`, `tone`, `file`, `null` or `agent` need no device.
+- **History writer thread** (`siple-history`, `siple-core/src/history/`): the only writer of `history.jsonl`. The recorder runs
+  in the SIP-to-events bridge, builds one entry when a call's `Ended` event passes (before `call.state` is logged, so the
+  entry is listed by then) and hands it to the in-memory store, which queues an append. The store is authoritative for every
+  query. The file is JSON Lines (`"v":1` per line), appended without fsync; delete, clear, a lowered limit and the hourly age
+  prune rewrite it atomically (temp file in the same directory, `sync_all`, rename). A rewrite carries the newest id its
+  snapshot holds, and the writer skips queued appends at or below it, so a race never duplicates a line. A torn last line is
+  ignored at load; an unreadable line elsewhere is backed up to `history.jsonl.bad` before compaction.
 - **Engine tasks** started by `App::start`: SIP-to-events bridge, media-to-events bridge, audio poll, the config actor and
   the config file watcher.
 - **GUI**: egui runs on the main thread. A poller task refreshes a `Snapshot` about every 250 ms (immediately when the event

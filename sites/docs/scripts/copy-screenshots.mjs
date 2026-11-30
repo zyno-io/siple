@@ -23,7 +23,8 @@ export const shots = {
   'setup-review': 'setup_review',
   incoming: 'incoming',
   'transfer-composer': 'transfer_composer',
-  'blf-list': 'blf_list'
+  'blf-list': 'blf_list',
+  recents: 'recents'
 }
 
 mkdirSync(dst, { recursive: true })

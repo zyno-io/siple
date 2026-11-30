@@ -283,8 +283,8 @@ pub enum ConfigEdit {
         /// The new list, in order.
         entries: Vec<BlfConfig>,
     },
-    /// Sets one key of `calls`, `ui`, `network`, `logging`, `audio` or `general`
-    /// (`ui` also takes `shortcuts.<action>`).
+    /// Sets one key of `calls`, `history`, `ui`, `network`, `logging`, `audio`, `general` or
+    /// `updates` (`ui` also takes `shortcuts.<action>`).
     SetSection {
         /// Section name.
         section: String,
@@ -389,6 +389,14 @@ const SECTIONS: &[(&str, &[(&str, Kind)])] = &[
             ("hold_scope", Kind::Enum(HOLD_SCOPE)),
             ("decline_code", Kind::Int(400, 699)),
             ("resume_after_failed_transfer", Kind::Bool),
+        ],
+    ),
+    (
+        "history",
+        &[
+            ("enabled", Kind::Bool),
+            ("retention_days", Kind::Int(0, 3650)),
+            ("max_entries", Kind::Int(10, 50_000)),
         ],
     ),
     (

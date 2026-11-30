@@ -3,9 +3,19 @@
 
 ## Unreleased
 
+### Added
+
+- Recent calls: a Recent button in the header (with a badge counting unseen missed calls) opens the call history, with search, All / Missed / Incoming / Outgoing filters, an account filter, Call back, Call from another account, copy and delete. Settings > Calls & lines > Call history turns it on or off, sets how long calls are kept and how many, and clears it.
+- Call history in the engine: every finished call (and every incoming call refused for do-not-disturb or the line limit) is kept in `history.jsonl` next to `config.toml`, controlled by the new hot `[history]` section (`enabled`, `retention_days`, `max_entries`), with the control methods `history.list`, `history.delete`, `history.clear` and `history.mark_seen` and the events `history.added`, `history.updated`, `history.removed` and `history.seen`. The `call.rejected` event also carries `from_display`.
+
 ### Changed
 
+- Calls to or from a phone number or extension show just the number (`116` instead of `sip:116@pbx.example.test`); named SIP addresses are unchanged.
 - CI: new `interop.yml` workflow runs the interop tests against containerized FreeSWITCH and Asterisk fixtures (`tests/interop/`).
+
+### Fixed
+
+- The border of an incoming-call banner no longer changes width as it pulses, which shifted the layout below it.
 
 ## 0.2.11 (2026-11-28)
 

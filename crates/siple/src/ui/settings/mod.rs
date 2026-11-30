@@ -115,6 +115,8 @@ pub struct SettingsState {
     pub add: Option<super::draft::DraftForm>,
     pub add_errors: Vec<(String, String)>,
     pub confirm_remove: Option<String>,
+    /// "Clear call history…" is waiting for its confirmation (Calls).
+    pub confirm_clear_history: bool,
     /// Calls queued for the next frame (password storage, the edit after a keychain write).
     pub outbox: Vec<UiAction>,
     /// The Apply in flight.
@@ -424,6 +426,13 @@ impl SettingsState {
                 }
             }
             (RpcTag::Instant, Err(e)) => self.edit_failed(&e, false),
+            (RpcTag::HistoryClearSettings, Ok(v)) => {
+                self.notice = (v["persisted"] == serde_json::json!(false)).then(|| {
+                    "Cleared, but the history file could not be updated yet; Siple retries."
+                        .to_string()
+                });
+            }
+            (RpcTag::HistoryClearSettings, Err(e)) => self.notice = Some(e.message),
             (RpcTag::TestAccount(id), Ok(v)) => {
                 self.tests
                     .insert(id, TestRun::Done(rpc::TestResult::from_value(&v)));
@@ -612,7 +621,7 @@ fn content(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiAction>
     ui.add_enabled_ui(!locked, |ui| match section {
         Section::Accounts => accounts::show(ui, cx, st, out),
         Section::Audio => audio_page::show(ui, cx, st, out),
-        Section::Calls => pages::calls(ui, cx, out),
+        Section::Calls => pages::calls(ui, cx, st, out),
         Section::Extensions => extensions::show(ui, cx, st, out),
         Section::Shortcuts => pages::shortcuts(ui, cx),
         Section::Appearance => pages::appearance(ui, cx, out),

@@ -277,6 +277,8 @@ pub(crate) struct Inner {
     pub last_error: Mutex<Option<ConfigErrorInfo>>,
     pub logging: Option<Arc<LoggingHandle>>,
     pub events: Arc<EventLog>,
+    /// Call history (`history.jsonl`).
+    pub history: Arc<crate::history::HistoryStore>,
     pub trace: Arc<SipTraceWriter>,
     /// Masks credentials / SRTP keys in logs and traces (`[logging]`).
     pub redactor: Arc<Redactor>,
@@ -601,6 +603,11 @@ impl App {
 
         let events = Arc::new(EventLog::default());
         let state = StateStore::open(&config_dir);
+        let history = crate::history::HistoryStore::open(crate::history::StoreOptions::new(
+            &config_dir,
+            &cfg.history,
+            events.clone(),
+        ));
         if state.has_legacy_devices()
             && migrate_legacy_devices(&state, &config_path, &config_dir, &cfg, loaded.mtime)
         {
@@ -761,6 +768,7 @@ impl App {
             last_error: Mutex::new(None),
             logging: Some(logging_handle),
             events: events.clone(),
+            history,
             trace,
             redactor: redactor.clone(),
             applied_file: Mutex::new(Arc::new(AppliedFile {
@@ -1047,6 +1055,11 @@ impl App {
         StateStore::open(&self.inner.config_dir).set_gui_panels(panels)
     }
 
+    /// What the GUI shows of the call history: totals and the missed-call badge.
+    pub fn history_summary(&self) -> crate::history::HistorySummary {
+        self.inner.history.summary()
+    }
+
     /// The update check's result as of the last check (`app.update_status`; no network access).
     pub fn update_status(&self) -> crate::update::UpdateStatus {
         self.inner.update_status()
@@ -1129,6 +1142,8 @@ impl App {
         // Stop accepting reloads before tearing the SIP side down.
         let reload_task = self.tasks.remove(2);
         reload_task.abort();
+        // Calls that end because we quit while they ring are missed, not declined.
+        inner.history.set_stopping();
         if tokio::time::timeout(self.shutdown_timeout, inner.stack.shutdown())
             .await
             .is_err()
@@ -1137,6 +1152,7 @@ impl App {
         }
         // Let the bridge deliver the final registration events.
         tokio::time::sleep(Duration::from_millis(50)).await;
+        inner.history.flush(Duration::from_secs(2)).await;
         inner.cancel.cancel();
         {
             let mut slot = inner.control.lock().await;
@@ -1341,6 +1357,7 @@ pub fn sip_event_to_wire(
         SipEvent::CallRejected {
             account,
             from,
+            from_display,
             code,
             reason,
             call_id,
@@ -1348,7 +1365,7 @@ pub fn sip_event_to_wire(
             "call.rejected",
             Some(account.clone()),
             call_id.clone(),
-            json!({ "from": from, "code": code, "reason": reason }),
+            json!({ "from": from, "from_display": from_display, "code": code, "reason": reason }),
         )),
         SipEvent::TransferProgress {
             call_id,
@@ -1412,11 +1429,30 @@ async fn bridge_sip_events(
         {
             e.handle.mark_answered();
         }
+        // History: recorded *before* the event is logged and announced right after it, so a
+        // client that has seen `call.state` ended in the event log finds the entry in
+        // `history.list`.
+        let recorded = inner
+            .history
+            .observe(&ev, &inner.config.load(), &|session| {
+                inner.stack.transfer(session).ok().map(|s| s.target_uri)
+            });
+        let mut ev_call = None;
         if let Some((kind, account, call_id, data)) = sip_event_to_wire(&ev) {
             let account = account.or_else(|| call_account(&inner, call_id.as_deref()));
             inner
                 .events
                 .emit(kind, account.as_deref(), call_id.as_deref(), data);
+            ev_call = call_id;
+        }
+        if let Some(r) = recorded {
+            let (kind, e) = match r {
+                crate::history::Recorded::Added(e) => ("history.added", e),
+                crate::history::Recorded::Updated(e) => ("history.updated", e),
+            };
+            inner
+                .events
+                .emit(kind, Some(&e.account), ev_call.as_deref(), e.to_api());
         }
     }
 }

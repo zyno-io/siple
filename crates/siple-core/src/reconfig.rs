@@ -154,6 +154,8 @@ pub struct ConfigDiff {
     pub speech: bool,
     /// `[calls]` changed (hot; pushed to the SIP stack).
     pub calls: bool,
+    /// `[history]` changed (hot; pushed to the history store).
+    pub history: bool,
     /// `[ui]` changed (hot; nothing to push, the GUI reads the effective config).
     pub ui: bool,
     /// `[updates]` changed (hot; the update checker re-reads it).
@@ -221,6 +223,7 @@ pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
     }
     d.speech = old.speech != new.speech;
     d.calls = old.calls != new.calls;
+    d.history = old.history != new.history;
     d.ui = old.ui != new.ui;
     d.updates = old.updates != new.updates;
     d
@@ -272,6 +275,8 @@ pub enum Change {
     Speech,
     /// `[calls]` updated and pushed to the SIP stack.
     Calls,
+    /// `[history]` updated (limits applied to the stored calls).
+    History,
     /// `[ui]` updated (no account is touched).
     Ui,
     /// `[updates]` updated (the update checker follows it).
@@ -357,6 +362,10 @@ impl std::fmt::Display for Change {
             Change::Logging => write!(
                 f,
                 "logging settings updated (redaction applies to new log lines and trace records)"
+            ),
+            Change::History => write!(
+                f,
+                "history settings updated (limits apply now; recording follows `enabled` for calls that end from now on)"
             ),
             Change::Ui => write!(f, "ui settings updated"),
             Change::Updates => write!(f, "update check settings updated"),
@@ -459,6 +468,11 @@ impl Inner {
 
         if d.logging {
             out.push(Change::Logging);
+        }
+        // [history]: hot; limits delete at once.
+        if d.history {
+            self.history.apply_config(&new.history);
+            out.push(Change::History);
         }
         // [ui]: hot, no side effects here.
         if d.ui {
@@ -1486,6 +1500,21 @@ mod tests {
         new.calls.resume_after_failed_transfer = false;
         let d = diff(&old, &new);
         assert!(d.calls && !d.media && d.restart_required.is_empty());
+    }
+
+    #[test]
+    fn history_section_is_hot() {
+        let mut a = Config::default();
+        a.accounts.push(acct("a"));
+        let mut b = a.clone();
+        b.history.max_entries = 100;
+        b.history.enabled = false;
+        let d = diff(&a, &b);
+        assert!(d.history && !d.ui && !d.calls && !d.media);
+        assert!(d.accounts_changed.is_empty() && d.restart_required.is_empty());
+        assert!(!d.is_empty());
+        assert!(!diff(&a, &a).history);
+        assert!(Change::History.to_string().contains("history settings"));
     }
 
     #[test]
