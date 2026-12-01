@@ -18,21 +18,12 @@ npx skills add zyno-io/siple --skill siple -g
 `-g` installs for your user (for Claude Code, `~/.claude/skills/siple/`). Leave it out to install into the current
 project only. To skip the prompts, name the agent and add `-y`, e.g. `-a claude-code -y`.
 
-The skill is taken from the repository's `main` branch, which can be ahead of the release you have. To match your
-install exactly, pin its release tag:
-
-```sh
-# replace 0.2.12 with the version siple-cli --version prints
-npx skills add zyno-io/siple@v0.2.12 --skill siple -g
-```
-
-Update after updating Siple so new methods are covered: `npx skills update siple -g`, or rerun `add` with the new tag
-if you pinned one.
+Keep it current with `npx skills update siple -g`, e.g. whenever you update Siple.
 
 ### Without Node.js
 
-`siple-cli skill` prints the skill bundled with your installed binary, so it always matches it. Save it into your agent's
-skills folder:
+`siple-cli skill` prints the skill bundled with your installed binary. Save it into your agent's skills folder, and
+save it again after updating Siple:
 
 ::: code-group
 
