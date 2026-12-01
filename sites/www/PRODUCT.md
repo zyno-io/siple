@@ -39,7 +39,7 @@ builders to the AI-agent docs. Success = a visitor downloads and knows that agen
 ## Positioning
 
 "The scriptable SIP softphone." Whatever the GUI can do, an agent can do: every GUI capability is
-a JSON-RPC method (`siple-cli ctl`), with an agent skill (`siple-cli skill`) and an optional MCP
+a JSON-RPC method (`siple-cli ctl`), with an agent skill (`npx skills add zyno-io/siple`) and an optional MCP
 server (`siple-cli mcp`) generated from the same catalog. Agents can speak and listen on calls
 through user-configured TTS/STT programs. Native (Rust + egui, no Electron, no OpenSSL), no
 telemetry, works with any standards-based PBX or SIP provider.

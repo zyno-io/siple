@@ -19,9 +19,9 @@ optional loopback TCP listener that always requires a token. It exposes every st
 calls, transfers, BLF, config edits, events. From a shell: `siple-cli ctl status`, `siple-cli ctl call.dial '{...}'`,
 `siple-cli events` for a live stream.
 
-**Agent skill.** A short `SKILL.md` (print it with `siple-cli skill`) teaches an agent to drive Siple with one
-`siple-cli ctl` command per action and to look methods up with `siple-cli methods`. No extra process runs.
-[Install it](/agents/skill).
+**Agent skill.** A short `SKILL.md` (install it with `npx skills add zyno-io/siple --skill siple -g`, or print it with
+`siple-cli skill`) teaches an agent to drive Siple with one `siple-cli ctl` command per action and to look methods up
+with `siple-cli methods`. No extra process runs. [Install it](/agents/skill).
 
 **MCP server.** `siple-cli mcp` is a stdio MCP server that proxies to a running instance. There is one tool per API method,
 generated from the same catalog as the reference, so the tool list and [the API reference](/agents/api-reference) cannot
