@@ -51,7 +51,7 @@ const agentLines = [
   { k: 'o', t: 'transfer.swap              During consult_connected: hold the leg you ar' },
   { k: 'o', t: 'transfer.cancel            Abandon a consult: hang up the consult call (' },
   { k: 'c', t: '# Teach Claude Code (or any Agent Skills client) to use it' },
-  { k: 'p', t: 'siple-cli skill > ~/.claude/skills/siple/SKILL.md' },
+  { k: 'p', t: 'npx skills add zyno-io/siple --skill siple -g' },
 ] as const;
 
 const layers = [
@@ -66,7 +66,7 @@ const layers = [
     icon: 'fa-book-open',
     title: 'Agent skill',
     text: 'A short SKILL.md that teaches an agent one command per action and to look methods up. No extra process runs.',
-    cmd: 'siple-cli skill',
+    cmd: 'npx skills add zyno-io/siple',
     link: { label: 'Install the skill', href: doc.skill },
   },
   {
@@ -224,7 +224,7 @@ const desktopRows = [
           <div class="agents">
             <div class="agents__term"><Terminal
               title="siple-cli · any shell"
-              label="Terminal: checking status, dialing and waiting for an answer, looking up transfer methods, and installing the agent skill with siple-cli"
+              label="Terminal: checking status, dialing and waiting for an answer, looking up transfer methods, and installing the agent skill with npx skills"
               lines={agentLines as any}
             /></div>
             <ul class="layers">

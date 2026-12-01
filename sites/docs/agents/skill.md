@@ -8,7 +8,31 @@ only Siple itself runs, because it has to stay registered to receive calls.
 
 ## Install
 
-`siple-cli skill` prints the skill for the version you have installed, so it always matches the binary.
+Install it with the [`skills`](https://skills.sh) CLI (needs Node.js). It works on every platform and asks which agents
+to install for: Claude Code, Codex, Cursor and others.
+
+```sh
+npx skills add zyno-io/siple --skill siple -g
+```
+
+`-g` installs for your user (for Claude Code, `~/.claude/skills/siple/`). Leave it out to install into the current
+project only. To skip the prompts, name the agent and add `-y`, e.g. `-a claude-code -y`.
+
+The skill is taken from the repository's `main` branch, which can be ahead of the release you have. To match your
+install exactly, pin its release tag:
+
+```sh
+# replace 0.2.12 with the version siple-cli --version prints
+npx skills add zyno-io/siple@v0.2.12 --skill siple -g
+```
+
+Update after updating Siple so new methods are covered: `npx skills update siple -g`, or rerun `add` with the new tag
+if you pinned one.
+
+### Without Node.js
+
+`siple-cli skill` prints the skill bundled with your installed binary, so it always matches it. Save it into your agent's
+skills folder:
 
 ::: code-group
 
@@ -31,11 +55,8 @@ New-Item -ItemType Directory -Force "$HOME\.claude\skills\siple" | Out-Null
 
 :::
 
-For a single project, put it in `.claude/skills/siple/SKILL.md` in that project instead. Other agents that read
-[Agent Skills](https://agentskills.io) use the same file in their own skills folder; agents without skill support can be
-given its text as instructions.
-
-Reinstall after updating Siple so new methods are covered.
+Other agents that read [Agent Skills](https://agentskills.io) use the same file in their own skills folder; agents
+without skill support can be given its text as instructions.
 
 ## What the skill teaches
 
