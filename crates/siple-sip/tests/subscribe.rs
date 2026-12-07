@@ -279,9 +279,11 @@ fn dialog_info(version: u32, state: &str, dialogs: &str) -> String {
     )
 }
 
+/// `rendering` uses the RFC 4235 `pval` attribute; the FreeSWITCH `pvalue` form is covered by
+/// the parser's unit tests.
 fn dlg(id: &str, dir: &str, st: &str, rendering: Option<&str>) -> String {
     let r = rendering
-        .map(|v| format!("<param pname=\"+sip.rendering\" pvalue=\"{v}\"/>"))
+        .map(|v| format!("<param pname=\"+sip.rendering\" pval=\"{v}\"/>"))
         .unwrap_or_default();
     format!(
         "<dialog id=\"{id}\" call-id=\"{id}\" local-tag=\"l\" remote-tag=\"r\" direction=\"{dir}\"><state>{st}</state><local><identity>sip:1018@x</identity><target uri=\"sip:1018@x\">{r}</target></local><remote><identity display=\"Caller\">sip:1019@x</identity><target uri=\"sip:1019@x\"/></remote></dialog>"

@@ -1,6 +1,12 @@
 <!-- siple-rename: keep (this file documents the legacy ZynoPhone names on purpose) -->
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- BLF: a held call now lights the lamp as held when the PBX marks it with the RFC 4235 `<param pname="+sip.rendering" pval="no"/>` (as Nexus does). Only FreeSWITCH's `pvalue` spelling was recognized, so such calls stayed busy. Both spellings are accepted.
+
 ## 0.2.12 (2026-11-29)
 
 ### Added
