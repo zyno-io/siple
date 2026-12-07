@@ -277,8 +277,12 @@ pub fn parse_dialog_info(xml: &str) -> Option<DialogInfo> {
                     }
                 }
                 "param" if cur.is_some() && side == Some(Side::Local) => {
+                    // RFC 4235 §4.1.6.2 names the value `pval`; FreeSWITCH sends `pvalue`.
                     if attr(&e, "pname").is_some_and(|n| n.trim() == "+sip.rendering")
-                        && let (Some(d), Some(v)) = (cur.as_mut(), attr(&e, "pvalue"))
+                        && let (Some(d), Some(v)) = (
+                            cur.as_mut(),
+                            attr(&e, "pval").or_else(|| attr(&e, "pvalue")),
+                        )
                     {
                         d.rendering = match v.trim().to_ascii_lowercase().as_str() {
                             "yes" | "true" => Some(true),
@@ -660,6 +664,25 @@ pub(crate) mod fixtures {
 </dialog-info>
 "#;
 
+    /// RFC 4235 §4.1.6.2 form (`pval`), as Nexus sends it: confirmed, held.
+    pub const RFC_CONFIRMED_HELD: &str = r#"<?xml version="1.0"?>
+<dialog-info xmlns="urn:ietf:params:xml:ns:dialog-info" version="2" state="full" entity="sip:1018@pbx.example.test">
+  <dialog id="b2c3" call-id="b2c3" local-tag="lt" remote-tag="rt" direction="initiator">
+    <state>confirmed</state>
+    <local>
+      <identity>sip:1018@pbx.example.test</identity>
+      <target uri="sip:1018@pbx.example.test">
+        <param pname="+sip.rendering" pval="no"/>
+      </target>
+    </local>
+    <remote>
+      <identity>sip:1019@pbx.example.test</identity>
+      <target uri="sip:1019@pbx.example.test"/>
+    </remote>
+  </dialog>
+</dialog-info>
+"#;
+
     /// FreeSWITCH: initiator confirmed immediately (caller side).
     pub const FS_CALLER_CONFIRMED: &str = r#"<?xml version="1.0"?>
 <dialog-info xmlns="urn:ietf:params:xml:ns:dialog-info" version="3" state="full" entity="sip:1018@pbx.example.test">
@@ -750,6 +773,17 @@ mod tests {
             Some("sip:9999@pbx.example.test")
         );
         assert_eq!(derive_state(&d.dialogs), BlfState::Busy);
+    }
+
+    #[test]
+    fn rfc4235_pval_rendering_is_held() {
+        let d = parse_dialog_info(RFC_CONFIRMED_HELD).unwrap();
+        assert_eq!(d.dialogs[0].rendering, Some(false));
+        assert_eq!(derive_state(&d.dialogs), BlfState::Held);
+        // `pval` wins over `pvalue` when both are present.
+        let both = RFC_CONFIRMED_HELD.replace(r#"pval="no""#, r#"pvalue="yes" pval="no""#);
+        let d = parse_dialog_info(&both).unwrap();
+        assert_eq!(d.dialogs[0].rendering, Some(false));
     }
 
     #[test]
