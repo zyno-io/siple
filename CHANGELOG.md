@@ -1,11 +1,15 @@
 <!-- siple-rename: keep (this file documents the legacy ZynoPhone names on purpose) -->
 # Changelog
 
-## Unreleased
+## 0.2.14 (2026-12-17)
 
 ### Changed
 
 - Mac App Store edition: no in-app update check (App Review Guideline 2.4.5(vii)); the App Store updates Siple. The edition no longer contacts Apple's lookup service, shows no update pill, and Settings > Updates reads "Updated by the App Store" (`app.update_status`: `source: none`, `disabled_reason: managed_by_app_store`; the `app_store` source is gone).
+
+### Security
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
 
 ## 0.2.13 (2026-12-06)
 
