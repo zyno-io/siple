@@ -344,8 +344,8 @@ literal braces, and an unknown placeholder is an error. No shell is involved. Vo
 
 ## `[updates]`
 
-Siple tells you when a newer release exists. Direct downloads can also install it in place when you choose. The store editions
-open their store page. All keys are hot. Guide: [Updates](https://zyno-io.github.io/siple/guide/updates).
+Siple tells you when a newer release exists. Direct downloads can also install it in place when you choose. The Microsoft Store
+edition opens its store page; the Mac App Store edition makes no check (the App Store updates it). All keys are hot. Guide: [Updates](https://zyno-io.github.io/siple/guide/updates).
 
 | Key | Default | What it does |
 |---|---|---|
@@ -364,7 +364,7 @@ No identifier, account, usage data or cookies. Each host sees your IP address.
 | Edition | Request |
 |---|---|
 | Direct download | `https://siple.app/updates/v1/releases.json` after every start, then about hourly. GitHub is not asked. |
-| Mac App Store | `https://itunes.apple.com/lookup?id=6836164262` after every start, then about daily. TestFlight sends nothing. |
+| Mac App Store | No check: the App Store updates Siple. |
 | Microsoft Store | No request from Siple. Windows' Store service is asked whether an update is waiting. |
 | Flatpak | Nothing. Flathub updates the app. |
 

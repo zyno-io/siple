@@ -23,7 +23,7 @@ use std::time::Duration;
 use super::env::Env;
 use super::*;
 use crate::state::InstalledUpdate;
-use crate::update::appstore::{OsVersion, running_os};
+use crate::update::os_version::{OsVersion, running_os};
 
 /// Bundle identifier of the app.
 pub const APP_ID: &str = "io.zyno.siple";

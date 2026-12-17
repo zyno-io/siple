@@ -12,8 +12,7 @@ use siple_config::UpdatesConfig;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use super::appstore::StoreListing;
-use super::links::{MAS_STORE_URL, MS_STORE_URL};
+use super::links::MS_STORE_URL;
 use super::msstore::{SignatureKind, StoreUpdates};
 #[cfg(not(feature = "store"))]
 use super::releases::{Release, parse_releases, pick};
@@ -31,7 +30,7 @@ pub const INITIAL_DELAY: Duration = Duration::from_secs(10);
 /// A static feed has no rate limit and an unchanged answer is a 304, so this can be short. Each
 /// scheduled check is moved by up to [`JITTER_PERCENT`] so installs do not hit the site in lockstep.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(3600);
-/// Time between checks of the store sources (App Store lookup, Microsoft Store).
+/// Time between checks of the store sources (Microsoft Store).
 pub const STORE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 /// Scheduled checks happen this many percent early or late, at random.
 pub const JITTER_PERCENT: u32 = 10;
@@ -185,8 +184,6 @@ enum SourceData {
     /// The releases list of the direct-download feed.
     #[cfg(not(feature = "store"))]
     Releases(Vec<Release>),
-    /// The App Store listing.
-    Listing(StoreListing),
     /// What the Microsoft Store reported.
     StoreUpdates(StoreUpdates),
 }
@@ -215,7 +212,6 @@ impl SourceData {
 enum Fetched {
     #[cfg(not(feature = "store"))]
     Github(FetchOutcome, Option<FeedSource>),
-    Listing(Option<StoreListing>),
     Updates(StoreUpdates),
 }
 
@@ -225,14 +221,13 @@ async fn fetch_source(
     user_agent: String,
     package_family: Option<String>,
 ) -> Result<Fetched, FetchError> {
-    let _ = &etag;
+    let _ = (&etag, &user_agent);
     match source {
         #[cfg(not(feature = "store"))]
         UpdateSource::Github(f) => {
             let out = f.fetch(etag.as_deref(), &user_agent).await?;
             Ok(Fetched::Github(out, f.answered_by()))
         }
-        UpdateSource::AppStore(l) => l.lookup(&user_agent).await.map(Fetched::Listing),
         UpdateSource::MsStore(q) => match package_family {
             Some(pfn) => q.updates(&pfn).await.map(Fetched::Updates),
             None => Err(FetchError::Network(
@@ -386,15 +381,6 @@ impl Updater {
                     }
                 }
             }
-            SourceData::Listing(l) => {
-                s.latest = Some(l.version.to_string());
-                s.available = l.version > self.o.current;
-                s.published_at = l.released_at.clone();
-                if s.available {
-                    s.action = UpdateAction::OpenStore;
-                    s.store_url = Some(MAS_STORE_URL.to_string());
-                }
-            }
             SourceData::StoreUpdates(u) => {
                 s.available = u.available;
                 if u.available {
@@ -527,11 +513,6 @@ impl Updater {
                         }
                         Err(e) => self.failed(&mut st, now, &format!("unreadable response: {e}")),
                     }
-                }
-                Ok(Fetched::Listing(l)) => {
-                    st.data = l.map_or(SourceData::Nothing, SourceData::Listing);
-                    self.succeeded(&mut st, now);
-                    persist = Some(());
                 }
                 Ok(Fetched::Updates(u)) => {
                     st.data = SourceData::StoreUpdates(u);

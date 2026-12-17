@@ -8,8 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Store builds (Mac App Store, Microsoft Store, Flatpak): no GitHub update source (the store check and its
-# store-link offer stay). See docs/RELEASING.md.
+# Store builds (Mac App Store, Microsoft Store, Flatpak): no GitHub update source. The Microsoft Store check
+# and its store-link offer stay; the Mac App Store edition makes no check. See docs/RELEASING.md.
 store = ["siple-core/store", "dep:windows"]
 
 [dependencies]

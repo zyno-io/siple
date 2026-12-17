@@ -116,10 +116,7 @@ pub fn install_reason_text(reason: &str) -> &'static str {
 impl UpdateOffer<'_> {
     /// Text of the button that opens the store page.
     pub fn store_button(&self) -> &'static str {
-        match self.source {
-            SourceName::MicrosoftStore => "Open Microsoft Store",
-            _ => "Open App Store",
-        }
+        "Open Microsoft Store"
     }
 }
 

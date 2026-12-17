@@ -82,10 +82,10 @@ for bin in "$GUI" "$CLI"; do
 done
 
 echo "== build: store feature =="
-# A store binary checks for updates against the App Store only. Markers (all in crates/siple-core/src/update/):
+# A MAS binary makes no update check at all (App Review Guideline 2.4.5(vii)). Markers (all in crates/siple-core/src/update/):
 #   absent:  the GitHub releases API path (github.rs), any release asset download URL, the minisign signature
 #            name - compiled out by --features store.
-#   present: the App Store lookup (appstore.rs: HOST and PATH are separate constants).
+#            Apple's iTunes lookup (removed; HOST and PATH were separate constants).
 # (Not the bare github.com host: the config example text and the release page link mention it.)
 check_store_markers() {
   local bin="$1" n="$2"
@@ -96,8 +96,8 @@ check_store_markers() {
     else pass "$n has no '$m'"; fi
   done
   for m in 'itunes.apple.com' '/lookup?id=6836164262'; do
-    if grep -aq -- "$m" "$bin"; then pass "$n has the App Store lookup marker '$m'"
-    else fail "$n lacks '$m': the App Store update check is missing"; fi
+    if grep -aq -- "$m" "$bin"; then fail "$n contains '$m': the App Store update check is back: Guideline 2.4.5(vii)"
+    else pass "$n has no '$m'"; fi
   done
 }
 check_store_markers "$GUI" siple

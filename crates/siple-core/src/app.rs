@@ -117,8 +117,8 @@ impl AppOptions {
     }
 
     /// Lets the update check use the network (`[updates] check` still decides whether it runs):
-    /// siple.app, then GitHub, for direct builds, Apple's lookup on the Mac App Store, Windows' Store service in
-    /// the Microsoft Store edition. The `siple` and `siple-cli` binaries call this; nothing else
+    /// siple.app, then GitHub, for direct builds, Windows' Store service in
+    /// the Microsoft Store edition (the Mac App Store edition makes no check). The `siple` and `siple-cli` binaries call this; nothing else
     /// does.
     pub fn use_network_updates(&mut self) {
         #[cfg(not(feature = "store"))]
@@ -127,7 +127,6 @@ impl AppOptions {
             self.update_providers.install =
                 crate::update::install::InstallProviders::native(crate::update::full_version());
         }
-        self.update_providers.lookup = Arc::new(crate::update::appstore::ItunesFetcher::new());
         #[cfg(all(windows, feature = "store"))]
         {
             self.update_providers.store_query = Arc::new(crate::update::msstore::WinStoreQuery);

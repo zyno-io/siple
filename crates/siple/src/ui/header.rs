@@ -283,8 +283,7 @@ fn stage_of(offer: &crate::snapshot::UpdateOffer<'_>) -> Stage {
 ///   (Try again, Download from GitHub).
 /// - Direct builds that cannot (package manager, no write access, ...): Download, Release notes,
 ///   Skip this version, with a line saying why.
-/// - Mac App Store: Open App Store, Skip this version. Microsoft Store (no version known): Open
-///   Microsoft Store, Not now (this session only; absent for a mandatory update).
+/// - Microsoft Store (no version known): Open Microsoft Store, Not now (this session only; absent for a mandatory update).
 ///
 /// An install that this window did not ask for (an agent called `app.install_update`) is labeled
 /// as such and can be canceled from here.

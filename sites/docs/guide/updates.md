@@ -10,7 +10,7 @@ how you installed Siple.
 | Your edition | What the pill offers |
 |---|---|
 | Direct download (zip, dmg, tarball, AppImage; Linux x86_64 and aarch64) | **Install and restart** downloads the new version, checks it and installs it in place. If that is not possible, **Download** and **Release notes** open the release page in your browser. |
-| Mac App Store | **Open App Store** opens Siple's page there. The App Store installs the update. |
+| Mac App Store | The App Store updates Siple; Siple shows no update offer and makes no check. |
 | Flatpak (Flathub) | No pill. Flatpak installs the update: use your software center or `flatpak update`. Siple makes no check of its own. |
 | Microsoft Store | **Open Microsoft Store** opens Siple's page there. The Store does not tell a version number, so the pill reads **Update**. The Store installs the update. |
 
@@ -47,7 +47,8 @@ Siple never asks for administrator rights. The Mac App Store and Microsoft Store
 
 ## See your version and check now
 
-Open **Settings › Advanced**. Under **About** you see the **Version** you run. Under **Updates** you see:
+Open **Settings › Advanced**. Under **About** you see the **Version** you run. Under **Updates** you see (the Mac App Store
+edition shows only that the App Store updates Siple):
 
 - **Check for updates**, a switch that turns the check on or off.
 - **Install updates in the app**, a switch for direct downloads.
@@ -57,8 +58,8 @@ Open **Settings › Advanced**. Under **About** you see the **Version** you run.
 
 ## Turn update checks off
 
-Open **Settings › Advanced** and turn off **Check for updates**. This works on every edition. Siple then makes no request to
-siple.app or Apple and asks the Store nothing.
+Open **Settings › Advanced** and turn off **Check for updates**. Siple then makes no request to siple.app and asks the
+Store nothing. The Mac App Store edition has no switch: it never checks.
 
 To stop only the in-app install on a direct download, turn off **Install updates in the app**. The pill then opens the
 release page.
@@ -71,7 +72,7 @@ count. If you run a release candidate (`0.2.0-rc.1`), release candidates count t
 
 ## What is checked, and what is sent
 
-About 10 seconds after every start of Siple, and then about every hour (direct downloads) or every 24 hours (the store editions), Siple makes one check. Where it looks depends on the edition.
+About 10 seconds after every start of Siple, and then about every hour (direct downloads) or every 24 hours (the Microsoft Store edition), Siple makes one check. Where it looks depends on the edition.
 
 **Direct download**: one HTTPS request to siple.app (the check; the files described below are downloaded only when you install).
 
@@ -89,22 +90,13 @@ the last list it had. Siple does not ask GitHub for the version list.
 The list only says which version exists; an install still downloads from the project's GitHub release and is checked against its
 signed checksum list (see below).
 
-**Mac App Store**: one HTTPS request to Apple's public lookup of Siple's own listing.
-
-```
-GET https://itunes.apple.com/lookup?id=6836164262
-User-Agent: Siple/<your version>
-```
-
-Siple uses the answer only if it is Siple's listing and your macOS is new enough for it; it never follows a link from the answer
-(the page it opens is fixed). Apple's listing can show a new version up to a day after it is released. A TestFlight build makes no
-request.
+**Mac App Store**: no check. The App Store updates Siple.
 
 **Microsoft Store**: Siple asks Windows' Store service whether an update of Siple is waiting. Windows contacts Microsoft the way it
 does for the Store's own updates; Siple sends no request of its own. A copy that was not installed from the Store (a sideloaded
 package) does not check.
 
-In every case there is no identifier, no account or call information, no install ID and no cookie. The server (siple.app or Apple)
+In every case there is no identifier, no account or call information, no install ID and no cookie. The server (siple.app)
 sees your IP address, as any web server does (siple.app's web server logs each request, so a running install shows up there about once an hour as IP address, time and version). A failed check (offline, a firewall) is logged and shown in Settings; it never opens
 a dialog.
 
@@ -145,7 +137,7 @@ The same settings live under `[updates]`. They are hot reloadable, which means t
 
 ```toml
 [updates]
-check = false            # never check: no request to siple.app or Apple, no question to the Store
+check = false            # never check: no request to siple.app, no question to the Store
 # install = false        # direct builds: do not install in place; the pill opens the release page
 # channel = "prerelease" # direct builds only: stable | prerelease; unset follows the build you run
 ```

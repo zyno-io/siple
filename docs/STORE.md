@@ -19,8 +19,8 @@ see [CONFIG.md](CONFIG.md#location)); neither is published yet. Since 0.2.0 the 
 - Final tags go to both stores; release candidates only to TestFlight and the MSIX sideload bundle (the Microsoft Store
   accepts only `X.Y.Z.0`). Submitting automatically on a final tag is the goal; today it is by hand.
 - Linux end users get Flatpak on Flathub; the tarball stays for agents and servers.
-- Listings: free, category Business (secondary Developer Tools), privacy label "Data Not Collected" (the update lookup is
-  anonymous and there is no crash upload in store editions), lead with "softphone".
+- Listings: free, category Business (secondary Developer Tools), privacy label "Data Not Collected" (the Mac App Store edition makes no update
+  check and there is no crash upload in store editions), lead with "softphone".
 
 ## Shared work (both stores)
 
