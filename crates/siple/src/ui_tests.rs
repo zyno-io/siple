@@ -204,18 +204,6 @@ fn update_pill_opens_the_release_and_skip_hides_that_version() {
     assert!(h.query_by_label("Siple 0.3.0 is available").is_some());
 }
 
-/// The App Store listing says `latest`; the pill opens the store page, never a URL.
-fn app_store_status(latest: &str) -> siple_core::update::UpdateStatus {
-    siple_core::update::UpdateStatus {
-        source: SourceName::AppStore,
-        feed: None,
-        action: UpdateAction::OpenStore,
-        release_url: None,
-        store_url: Some(siple_core::update::links::MAS_STORE_URL.into()),
-        ..update_status(latest, true)
-    }
-}
-
 /// The Microsoft Store says only that an update is waiting.
 fn ms_store_status(mandatory: bool) -> siple_core::update::UpdateStatus {
     siple_core::update::UpdateStatus {
@@ -229,25 +217,6 @@ fn ms_store_status(mandatory: bool) -> siple_core::update::UpdateStatus {
         mandatory: Some(mandatory),
         ..update_status("", true)
     }
-}
-
-#[test]
-fn app_store_pill_opens_the_store_page_and_can_skip() {
-    let mut snap = base_snapshot();
-    snap.update = app_store_status("0.2.0");
-    let mut h = harness(snap, WIDE);
-    h.run();
-    h.get_by_label("Siple 0.2.0 is available").click_accesskit();
-    h.run();
-    assert!(h.query_by_label("Download").is_none());
-    h.get_by_label("Open App Store").click_accesskit();
-    h.run();
-    assert_eq!(take(&mut h), [UiAction::OpenStorePage]);
-    h.get_by_label("Siple 0.2.0 is available").click_accesskit();
-    h.run();
-    h.get_by_label("Skip this version").click_accesskit();
-    h.run();
-    assert_eq!(take(&mut h), [UiAction::SkipUpdate("0.2.0".into())]);
 }
 
 #[test]
@@ -297,22 +266,17 @@ fn an_install_action_is_not_offered_yet() {
 }
 
 #[test]
-fn settings_of_a_store_edition_name_the_store_and_hide_the_channel() {
-    for (status, button) in [
-        (app_store_status("0.2.0"), "Open App Store"),
-        (ms_store_status(false), "Open Microsoft Store"),
-    ] {
-        let mut snap = base_snapshot();
-        snap.update = status;
-        let mut h = harness(snap, WIDE);
-        h.state_mut().ui.settings.open = true;
-        h.state_mut().ui.settings.section = crate::ui::settings::Section::Advanced;
-        h.run();
-        assert!(h.query_by_label("Channel").is_none());
-        h.get_by_label(button).click_accesskit();
-        h.run();
-        assert_eq!(take(&mut h), [UiAction::OpenStorePage], "{button}");
-    }
+fn settings_of_the_microsoft_store_edition_name_the_store_and_hide_the_channel() {
+    let mut snap = base_snapshot();
+    snap.update = ms_store_status(false);
+    let mut h = harness(snap, WIDE);
+    h.state_mut().ui.settings.open = true;
+    h.state_mut().ui.settings.section = crate::ui::settings::Section::Advanced;
+    h.run();
+    assert!(h.query_by_label("Channel").is_none());
+    h.get_by_label("Open Microsoft Store").click_accesskit();
+    h.run();
+    assert_eq!(take(&mut h), [UiAction::OpenStorePage]);
 }
 
 #[test]
@@ -354,6 +318,26 @@ fn settings_of_the_flatpak_edition_say_flatpak_updates_it() {
         h.query_by_label("Updated by Flatpak").is_some()
             || h.query_by_label_contains("Updated by Flatpak").is_some()
     );
+    assert!(h.query_by_label("Channel").is_none());
+}
+
+#[test]
+fn settings_of_the_mac_app_store_edition_have_no_update_check() {
+    let mut snap = base_snapshot();
+    snap.update = siple_core::update::UpdateStatus {
+        source: SourceName::None,
+        feed: None,
+        disabled_reason: Some(siple_core::update::DisabledReason::ManagedByAppStore),
+        enabled: false,
+        ..update_status("", false)
+    };
+    let mut h = harness(snap, WIDE);
+    h.state_mut().ui.settings.open = true;
+    h.state_mut().ui.settings.section = crate::ui::settings::Section::Advanced;
+    h.run();
+    assert!(h.query_by_label("Updated by the App Store").is_some());
+    assert!(h.query_by_label("Check for updates").is_none());
+    assert!(h.query_by_label("Check now").is_none());
     assert!(h.query_by_label("Channel").is_none());
 }
 

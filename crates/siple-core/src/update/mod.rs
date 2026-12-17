@@ -1,12 +1,12 @@
 //! Update detection: tells the user a newer release exists. Direct builds (zip, dmg, tarball, AppImage) can also download,
-//! verify and install it in place ([`install`], `app.install_update`); the store editions only
-//! point to their store.
+//! verify and install it in place ([`install`], `app.install_update`); the Microsoft Store edition
+//! only points to its store.
 //!
 //! Which source answers is decided at run time from the distribution channel ([`source::select`]):
 //!
 //! - direct builds: one anonymous HTTPS GET of the release feed of siple.app
 //!   (`https://siple.app/updates/v1/releases.json`, see [`site`]); GitHub is not asked;
-//! - Mac App Store: one anonymous HTTPS GET of Apple's lookup of Siple's listing;
+//! - Mac App Store: no check (the App Store updates the app; App Review Guideline 2.4.5(vii));
 //! - Microsoft Store: a question to Windows' Store service about this package (Siple sends
 //!   nothing itself);
 //! - Flatpak: no check (Flatpak updates the app from Flathub).
@@ -18,7 +18,7 @@
 //! announced once as the event `app.update_available`.
 //!
 //! The cargo feature `store` (Mac App Store, Microsoft Store and Flatpak builds) only removes code: the
-//! site source, its releases parser, the downloader and the installer. The store sources are compiled in every build so they
+//! site source, its releases parser, the downloader and the installer. The Microsoft Store source is compiled in every build so it
 //! can be tested everywhere; only the Windows Store call itself needs `windows` and `store`.
 
 mod version;
@@ -30,15 +30,17 @@ pub use version::{
 mod api;
 pub(crate) use api::{UPDATE_METHODS, update_methods};
 
-pub mod appstore;
 mod checker;
 #[cfg(not(feature = "store"))]
 pub mod download;
+#[cfg(not(feature = "store"))]
 mod http;
 #[cfg(not(feature = "store"))]
 pub mod install;
 pub mod links;
 pub mod msstore;
+#[cfg(not(feature = "store"))]
+pub mod os_version;
 #[cfg(not(feature = "store"))]
 mod releases;
 #[cfg(not(feature = "store"))]
@@ -103,7 +105,7 @@ pub struct UpdateStatus {
     pub latest: Option<String>,
     /// `latest` is newer than `current` (Microsoft Store: an update is waiting).
     pub available: bool,
-    /// Where the check looks: `github` (direct downloads), `app_store`, `microsoft_store` or
+    /// Where the check looks: `github` (direct downloads), `microsoft_store` or
     /// `none`.
     pub source: SourceName,
     /// Direct downloads: the host that answered the last successful check, `site` (siple.app).
@@ -119,7 +121,7 @@ pub struct UpdateStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store_url: Option<String>,
     /// Why there is no source (`direct_build_in_package`, `store_build_outside_store`,
-    /// `sideloaded`, `managed_by_flatpak`).
+    /// `sideloaded`, `managed_by_flatpak`, `managed_by_app_store`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled_reason: Option<DisabledReason>,
     /// The Microsoft Store marked the waiting update mandatory.

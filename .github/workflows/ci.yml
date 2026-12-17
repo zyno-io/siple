@@ -58,7 +58,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # Store builds (Mac App Store, Microsoft Store) compile out the GitHub update source and the
-      # in-place installer; the store update checks stay.
+      # in-place installer; the Microsoft Store check stays.
       - name: clippy (store feature)
         run: cargo clippy -p siple -p siple-core -p siple-cli --features store --all-targets --locked -- -D warnings
 

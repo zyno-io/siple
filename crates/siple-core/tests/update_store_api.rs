@@ -1,36 +1,10 @@
-//! The update check on store channels through the app: the App Store lookup and the Microsoft
-//! Store query come from fakes (no test touches the network or Windows), the channel is injected.
+//! The update check on store channels through the app: the Microsoft Store query
+//! comes from a fake (no test touches the network or Windows), the channel is injected.
 //! No unix cfg: this runs on every platform.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
-use async_trait::async_trait;
-use serde_json::json;
 use siple_core::config::channel::Channel;
 use siple_core::events::EventFilter;
-use siple_core::update::appstore::{LookupFetcher, StoreListing};
-use siple_core::update::links::MAS_STORE_URL;
-use siple_core::update::{FetchError, Version};
 use siple_core::{App, AppOptions, LoggingMode};
-
-struct FakeLookup {
-    calls: AtomicUsize,
-    last_ua: Mutex<String>,
-    version: &'static str,
-}
-
-#[async_trait]
-impl LookupFetcher for FakeLookup {
-    async fn lookup(&self, ua: &str) -> Result<Option<StoreListing>, FetchError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        *self.last_ua.lock().unwrap() = ua.to_string();
-        Ok(Some(StoreListing {
-            version: Version::parse(self.version).unwrap(),
-            released_at: Some("2098-01-01T00:00:00Z".into()),
-        }))
-    }
-}
 
 async fn start(
     config: &str,
@@ -54,75 +28,35 @@ async fn call(app: &App, method: &str) -> serde_json::Value {
     app.call(method, serde_json::Value::Null).await.unwrap()
 }
 
+/// The Mac App Store edition makes no check, in either build: the App Store updates it.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_mac_app_store_offers_an_open_store_action_and_announces_it() {
-    let fake = Arc::new(FakeLookup {
-        calls: AtomicUsize::new(0),
-        last_ua: Mutex::new(String::new()),
-        version: "98.0.0",
-    });
-    let f = fake.clone();
-    let (_d, app) = start("", Channel::MAC_APP_STORE, move |o| {
-        o.update_providers.lookup = f;
-    })
-    .await;
-    let seq = app.events().current_seq();
-    let s = call(&app, "app.check_updates").await;
-    assert_eq!(s["source"], "app_store", "{s}");
-    assert_eq!(s["action"], "open_store");
-    assert_eq!(s["store_url"], MAS_STORE_URL);
-    assert_eq!(
-        (s["enabled"].clone(), s["available"].clone()),
-        (json!(true), json!(true))
-    );
-    assert_eq!(s["latest"], "98.0.0");
-    assert_eq!(s["channel"], "stable");
-    assert!(s.get("release_url").is_none(), "{s}");
-    assert_eq!(
-        *fake.last_ua.lock().unwrap(),
-        format!("Siple/{}", siple_core::update::full_version())
-    );
-    let ev = app
-        .events()
-        .since(seq, &EventFilter::kinds(["app.update_available"]), 10);
-    assert_eq!(ev.len(), 1);
-    assert_eq!(
-        ev[0].data,
-        json!({"version": "98.0.0", "url": MAS_STORE_URL, "action": "open_store"})
-    );
-    // `status.update` carries the same action and link.
-    let st = call(&app, "status").await;
-    assert_eq!(st["update"]["action"], "open_store");
-    assert_eq!(st["update"]["store_url"], MAS_STORE_URL);
-    app.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn check_false_turns_the_store_check_off_too() {
-    let fake = Arc::new(FakeLookup {
-        calls: AtomicUsize::new(0),
-        last_ua: Mutex::new(String::new()),
-        version: "98.0.0",
-    });
-    let f = fake.clone();
-    let (_d, app) = start(
-        "[updates]\ncheck = false\n",
-        Channel::MAC_APP_STORE,
-        move |o| {
-            o.update_providers.lookup = f;
-        },
-    )
-    .await;
-    let s = call(&app, "app.check_updates").await;
-    assert_eq!(s["enabled"], false);
-    assert_eq!(s["source"], "app_store");
-    assert_eq!(s["available"], false);
-    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
-    app.shutdown().await;
+async fn the_mac_app_store_makes_no_check_and_announces_nothing() {
+    for config in ["", "[updates]\ncheck = true\n"] {
+        let (_d, app) = start(config, Channel::MAC_APP_STORE, |_| {}).await;
+        let seq = app.events().current_seq();
+        let s = call(&app, "app.check_updates").await;
+        assert_eq!(s["enabled"], false, "{s}");
+        assert_eq!(s["source"], "none");
+        assert_eq!(s["disabled_reason"], "managed_by_app_store");
+        assert_eq!(s["available"], false);
+        assert_eq!(s["action"], "none");
+        assert!(s.get("store_url").is_none_or(|u| u.is_null()), "{s}");
+        let ev = app
+            .events()
+            .since(seq, &EventFilter::kinds(["app.update_available"]), 10);
+        assert!(ev.is_empty());
+        app.shutdown().await;
+    }
 }
 
 #[cfg(feature = "store")]
 mod microsoft_store {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use serde_json::json;
+    use siple_core::update::FetchError;
     use siple_core::update::links::MS_STORE_URL;
     use siple_core::update::msstore::{SignatureKind, StoreQuery, StoreUpdates};
 
@@ -210,16 +144,7 @@ mod microsoft_store {
 /// features) reports `direct_build_in_package`, a store build `managed_by_flatpak`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flatpak_does_not_check_for_updates() {
-    let fake = Arc::new(FakeLookup {
-        calls: AtomicUsize::new(0),
-        last_ua: Mutex::new(String::new()),
-        version: "98.0.0",
-    });
-    let f = fake.clone();
-    let (_d, app) = start("", Channel::FLATPAK, move |o| {
-        o.update_providers.lookup = f;
-    })
-    .await;
+    let (_d, app) = start("", Channel::FLATPAK, |_| {}).await;
     let s = call(&app, "app.check_updates").await;
     assert_eq!(s["enabled"], false);
     assert_eq!(s["source"], "none");
@@ -231,7 +156,6 @@ async fn a_flatpak_does_not_check_for_updates() {
             "direct_build_in_package"
         }
     );
-    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
     app.shutdown().await;
 }
 

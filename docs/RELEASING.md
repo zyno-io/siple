@@ -173,7 +173,7 @@ A tag for another version is ignored. Packaging scripts need no change.
 
 Where the update check looks is decided at run time from how the process was installed (`[updates]` in `docs/CONFIG.md`; detection
 only): direct-download builds read the release feed of siple.app (`https://siple.app/updates/v1/releases.json`) shortly after every
-start and then about every hour, and never ask GitHub for the version (see `docs/CONFIG.md`); the Mac App Store edition asks Apple's lookup of its listing, the
+start and then about every hour, and never ask GitHub for the version (see `docs/CONFIG.md`); the Mac App Store edition makes no check (the App Store updates it, `disabled_reason: managed_by_app_store`), the
 Microsoft Store edition asks Windows' Store service; the Flatpak is a store build (`--features store`) that makes no check at all
 (Flatpak updates it, `disabled_reason: managed_by_flatpak`). Releases that should be offered on GitHub must be **published** (drafts are
 skipped), tagged `v<semver>`; release candidates `v<semver>-rc.N` are marked as GitHub pre-releases and are only offered to users on the
@@ -214,11 +214,11 @@ cargo build --release --locked -p siple -p siple-cli --features store
 
 The feature is declared on `siple-core`, `siple` and `siple-cli` (the last two forward it). It removes code, it does not select
 behavior: with it the GitHub source (its API request and releases parser) is not compiled, and neither is any downloader or
-installer. The store update checks stay in every build, so they can be tested everywhere; only the call into Windows' Store service
+installer. The Microsoft Store check stays in every build, so it can be tested everywhere; only the call into Windows' Store service
 (the `windows` crate, enabled by the feature) is Windows-and-`store` only. A store build run outside a store package has no update
 source (`app.update_status`: `source: none`, `disabled_reason: store_build_outside_store`), and a direct build inside a package has
 none either (`direct_build_in_package`). `scripts/verify-macos-mas.sh` checks the Mac App Store binary: no GitHub API path, no
-release download URL, no `SHA256SUMS.minisig`, and the App Store lookup present. CI runs clippy and the `siple-core` tests with the
+release download URL, no `SHA256SUMS.minisig`, and no `itunes.apple.com` lookup (the Mac App Store edition makes no update check: App Review Guideline 2.4.5(vii)). CI runs clippy and the `siple-core` tests with the
 feature. The store packaging builds with it: see "Store packages" below.
 
 ### Release signature

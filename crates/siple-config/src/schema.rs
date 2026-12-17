@@ -982,8 +982,8 @@ impl Default for SpeechConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct UpdatesConfig {
     /// Look for a newer release: direct downloads ask siple.app about 10 seconds after start
-    /// and then about once an hour; the store editions check through their store, also right after
-    /// start and then about once a day.
+    /// and then about once an hour; the Microsoft Store edition asks Windows' Store service, also
+    /// right after start and then about once a day. The Mac App Store edition makes no check.
     pub check: bool,
     /// Let Siple download, verify and install an offered release in place (direct downloads
     /// only; the stores update their own apps). Off: the offer opens the release page.

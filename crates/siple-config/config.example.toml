@@ -115,8 +115,9 @@ stt_language = "en"                   # value for {lang}; same charset as tts_vo
 # Tell me when a newer Siple release exists (a pill in the header). What is sent: one anonymous
 # HTTPS GET to siple.app shortly after start, then about once an hour (and when you press "Check
 # for updates"), with the header `User-Agent: Siple/<version>`. Nothing else: no identifier, no
-# account, no usage data. Hot reloadable. The Mac App Store and Microsoft Store editions check
-# through their store, after start and then about once a day.
+# account, no usage data. Hot reloadable. The Microsoft Store edition asks Windows' Store service
+# instead, after start and then about once a day. The Mac App Store edition makes no check: the App
+# Store updates it.
 check = true
 # Let the pill (or `app.install_update`) download, verify and install the new version in place when
 # you choose to. Direct downloads only; false = the pill opens the release page instead.

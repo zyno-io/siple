@@ -6,7 +6,8 @@ use serde_json::Value;
 use siple_core::config::edit::EditValue;
 
 use super::super::form::{
-    choice_row, group, info_row, int_choice_row, int_row, message_box, small_button, toggle_row,
+    choice_row, group, hint_line, info_row, int_choice_row, int_row, message_box, small_button,
+    toggle_row,
 };
 use super::super::rpc::{self, RpcTag};
 use super::super::{Cx, UiAction, UiState};
@@ -570,9 +571,6 @@ fn updates_help(u: &siple_core::update::UpdateStatus) -> &'static str {
         (SourceName::Github, _) => {
             "Shortly after it starts, and then about once an hour, Siple asks siple.app for the list of releases (one anonymous request that carries only the version). A new version is downloaded only when you choose to install it."
         }
-        (SourceName::AppStore, _) => {
-            "Shortly after it starts, and then once a day, Siple asks the App Store whether a newer version exists (one anonymous request to Apple that carries only the version). The App Store installs updates."
-        }
         (SourceName::MicrosoftStore, _) => {
             "Shortly after it starts, and then once a day, Siple asks Windows' Store service whether an update is waiting; Windows contacts Microsoft, Siple sends nothing itself. The Microsoft Store installs updates."
         }
@@ -581,6 +579,9 @@ fn updates_help(u: &siple_core::update::UpdateStatus) -> &'static str {
         }
         (SourceName::None, Some(DisabledReason::ManagedByFlatpak)) => {
             "Flatpak keeps Siple up to date: updates come from Flathub through your software center or the flatpak update command. Siple makes no update check of its own."
+        }
+        (SourceName::None, Some(DisabledReason::ManagedByAppStore)) => {
+            "The App Store keeps Siple up to date. Siple makes no update check of its own."
         }
         (SourceName::None, _) => "Update checks are not available in this installation.",
     }
@@ -592,6 +593,14 @@ fn updates_group(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiA
     let snap = cx.vm.snap;
     let v = serde_json::to_value(&snap.cfg.updates).unwrap_or(Value::Null);
     group(ui, p, "Updates", |ui| {
+        // The Mac App Store edition has nothing to switch, check or install: the App Store does it.
+        if snap.update.disabled_reason
+            == Some(siple_core::update::DisabledReason::ManagedByAppStore)
+        {
+            info_row(ui, p, "Status", "Updated by the App Store");
+            hint_line(ui, p, updates_help(&snap.update));
+            return;
+        }
         sec_toggle(
             ui,
             p,
@@ -666,6 +675,8 @@ fn updates_group(ui: &mut egui::Ui, cx: &Cx, st: &mut UiState, out: &mut Vec<UiA
             "Checking...".to_string()
         } else if u.disabled_reason == Some(siple_core::update::DisabledReason::ManagedByFlatpak) {
             "Updated by Flatpak".to_string()
+        } else if u.disabled_reason == Some(siple_core::update::DisabledReason::ManagedByAppStore) {
+            "Updated by the App Store".to_string()
         } else if u.source == siple_core::update::SourceName::None {
             "Not available".to_string()
         } else if !u.enabled {

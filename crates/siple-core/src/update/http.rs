@@ -22,8 +22,6 @@ use super::checker::{FetchError, FetchOutcome};
 const MAX_BODY: usize = 4 * 1024 * 1024;
 /// Largest header block accepted.
 const MAX_HEAD: usize = 64 * 1024;
-/// Time limit of a whole request (connect, TLS, send, receive).
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What a response said, before it is interpreted.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -298,15 +296,9 @@ mod tests {
                 .unwrap();
             String::from_utf8_lossy(&got[..n]).to_string()
         });
-        get_over(
-            &mut client,
-            "itunes.apple.com",
-            "/lookup?id=1",
-            &[],
-            "Siple/1.2.3",
-        )
-        .await
-        .unwrap();
+        get_over(&mut client, "example.com", "/x", &[], "Siple/1.2.3")
+            .await
+            .unwrap();
         let req = srv.await.unwrap();
         let mut names: Vec<_> = req
             .split("\r\n")

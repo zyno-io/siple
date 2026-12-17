@@ -415,31 +415,16 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
     open_path(Path::new(url), false)
 }
 
-/// Opens the store page of Siple: the Mac App Store app on macOS, the Microsoft Store app on
-/// Windows. The link is the fixed constant of [`siple_core::update::links`], never a value from a
+/// Opens the store page of Siple in the Microsoft Store app (Windows only; the Mac App Store
+/// edition has no update offer). The link is the fixed constant of [`siple_core::update::links`], never a value from a
 /// network response; nothing else is opened here.
 pub fn open_store_page() -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::NSWorkspace;
-        use objc2_foundation::{NSString, NSURL};
-
-        let link = siple_core::update::links::MAS_STORE_URL;
-        let url = NSURL::URLWithString(&NSString::from_str(link)).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a valid link")
-        })?;
-        if NSWorkspace::sharedWorkspace().openURL(&url) {
-            Ok(())
-        } else {
-            Err(std::io::Error::other("the App Store did not open"))
-        }
-    }
     #[cfg(windows)]
     {
         // Handed to `start` as one argument without `&` or spaces: no shell metacharacters.
         open_path(Path::new(siple_core::update::links::MS_STORE_URL), false)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(windows))]
     {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,

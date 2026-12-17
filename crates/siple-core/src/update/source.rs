@@ -6,7 +6,6 @@ use std::sync::Arc;
 use serde::Serialize;
 use siple_config::channel::{Channel, ChannelKind};
 
-use super::appstore::{LookupFetcher, OfflineLookup};
 #[cfg(not(feature = "store"))]
 use super::checker::{OfflineFetcher, ReleaseFetcher};
 use super::msstore::{OfflineStoreQuery, StoreQuery};
@@ -23,6 +22,8 @@ pub enum DisabledReason {
     Sideloaded,
     /// A Flatpak: Flatpak installs updates from Flathub; the app makes no check.
     ManagedByFlatpak,
+    /// The Mac App Store edition: the App Store installs updates; the app makes no check (App Review Guideline 2.4.5(vii)).
+    ManagedByAppStore,
 }
 
 impl DisabledReason {
@@ -33,6 +34,7 @@ impl DisabledReason {
             Self::StoreBuildOutsideStore => "store_build_outside_store",
             Self::Sideloaded => "sideloaded",
             Self::ManagedByFlatpak => "managed_by_flatpak",
+            Self::ManagedByAppStore => "managed_by_app_store",
         }
     }
 }
@@ -43,8 +45,6 @@ impl DisabledReason {
 pub enum SourceName {
     /// GitHub releases (direct builds).
     Github,
-    /// The Mac App Store lookup.
-    AppStore,
     /// The Microsoft Store through Windows.
     MicrosoftStore,
     /// No source.
@@ -56,8 +56,6 @@ pub enum SourceName {
 pub enum SourceKind {
     /// GitHub releases.
     Github,
-    /// The App Store lookup.
-    AppStore,
     /// The Microsoft Store query.
     MsStore,
     /// Nothing to check, and why.
@@ -69,8 +67,8 @@ pub enum SourceKind {
 ///
 /// | build \ channel | direct, AppImage | Mac App Store | MSIX | Flatpak |
 /// |---|---|---|---|---|
-/// | default | GitHub | App Store | none: `direct_build_in_package` | none: `direct_build_in_package` |
-/// | `store` | none: `store_build_outside_store` | App Store | Microsoft Store | none: `managed_by_flatpak` |
+/// | default | GitHub | none: `managed_by_app_store` | none: `direct_build_in_package` | none: `direct_build_in_package` |
+/// | `store` | none: `store_build_outside_store` | none: `managed_by_app_store` | Microsoft Store | none: `managed_by_flatpak` |
 ///
 /// A package never installs updates itself, whatever the build.
 pub fn select(channel: &Channel, store_build: bool) -> SourceKind {
@@ -83,7 +81,7 @@ pub fn select(channel: &Channel, store_build: bool) -> SourceKind {
         (true, ChannelKind::Direct | ChannelKind::AppImage) => {
             SourceKind::None(DisabledReason::StoreBuildOutsideStore)
         }
-        (_, ChannelKind::MacAppStore) => SourceKind::AppStore,
+        (_, ChannelKind::MacAppStore) => SourceKind::None(DisabledReason::ManagedByAppStore),
         (true, ChannelKind::Msix) => SourceKind::MsStore,
     }
 }
@@ -94,8 +92,6 @@ pub enum UpdateSource {
     /// Direct downloads: the release feed of siple.app (not in store builds).
     #[cfg(not(feature = "store"))]
     Github(Arc<dyn ReleaseFetcher>),
-    /// The App Store lookup.
-    AppStore(Arc<dyn LookupFetcher>),
     /// The Microsoft Store query.
     MsStore(Arc<dyn StoreQuery>),
     /// Nothing is checked.
@@ -108,7 +104,6 @@ impl UpdateSource {
         match self {
             #[cfg(not(feature = "store"))]
             Self::Github(_) => SourceName::Github,
-            Self::AppStore(_) => SourceName::AppStore,
             Self::MsStore(_) => SourceName::MicrosoftStore,
             Self::None(_) => SourceName::None,
         }
@@ -128,7 +123,6 @@ impl UpdateSource {
         match self {
             #[cfg(not(feature = "store"))]
             Self::Github(_) => "siple.app",
-            Self::AppStore(_) => "the App Store",
             Self::MsStore(_) => "the Microsoft Store",
             Self::None(_) => "no source",
         }
@@ -142,8 +136,6 @@ pub struct Providers {
     /// GitHub releases.
     #[cfg(not(feature = "store"))]
     pub github: Arc<dyn ReleaseFetcher>,
-    /// App Store lookup.
-    pub lookup: Arc<dyn LookupFetcher>,
     /// Microsoft Store query.
     pub store_query: Arc<dyn StoreQuery>,
     /// Downloader and installer (not in store builds).
@@ -157,7 +149,6 @@ impl Providers {
         Self {
             #[cfg(not(feature = "store"))]
             github: Arc::new(OfflineFetcher),
-            lookup: Arc::new(OfflineLookup),
             store_query: Arc::new(OfflineStoreQuery),
             #[cfg(not(feature = "store"))]
             install: super::install::InstallProviders::offline(),
@@ -172,7 +163,6 @@ impl Providers {
             // `select` never picks GitHub for a store build.
             #[cfg(feature = "store")]
             SourceKind::Github => UpdateSource::None(DisabledReason::StoreBuildOutsideStore),
-            SourceKind::AppStore => UpdateSource::AppStore(self.lookup.clone()),
             SourceKind::MsStore => UpdateSource::MsStore(self.store_query.clone()),
             SourceKind::None(why) => UpdateSource::None(why),
         }
@@ -189,10 +179,11 @@ mod tests {
         let d = DisabledReason::DirectBuildInPackage;
         let o = DisabledReason::StoreBuildOutsideStore;
         assert_eq!(select(&Channel::DIRECT, false), SourceKind::Github);
-        assert_eq!(select(&Channel::MAC_APP_STORE, false), SourceKind::AppStore);
+        let m = DisabledReason::ManagedByAppStore;
+        assert_eq!(select(&Channel::MAC_APP_STORE, false), SourceKind::None(m));
         assert_eq!(select(&msix, false), SourceKind::None(d));
         assert_eq!(select(&Channel::DIRECT, true), SourceKind::None(o));
-        assert_eq!(select(&Channel::MAC_APP_STORE, true), SourceKind::AppStore);
+        assert_eq!(select(&Channel::MAC_APP_STORE, true), SourceKind::None(m));
         assert_eq!(select(&msix, true), SourceKind::MsStore);
         let appimage = Channel::appimage(std::path::Path::new("/x/Siple.AppImage"));
         assert_eq!(select(&appimage, false), SourceKind::Github);
@@ -221,6 +212,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(DisabledReason::ManagedByFlatpak).unwrap(),
             "managed_by_flatpak"
+        );
+        assert_eq!(
+            serde_json::to_value(DisabledReason::ManagedByAppStore).unwrap(),
+            "managed_by_app_store"
         );
         assert_eq!(
             serde_json::to_value(SourceName::MicrosoftStore).unwrap(),

@@ -4,9 +4,6 @@
 /// Where releases live; used to build the page of a release.
 pub const RELEASES_URL_PREFIX: &str = "https://github.com/zyno-io/siple/";
 
-/// Mac App Store page of Siple (`macappstore://` opens the App Store app directly).
-pub const MAS_STORE_URL: &str = "macappstore://apps.apple.com/app/id6836164262";
-
 /// Microsoft Store page of Siple.
 pub const MS_STORE_URL: &str = "ms-windows-store://pdp/?productid=9NWM0517P0JR";
 
@@ -34,10 +31,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn store_links_are_the_expected_schemes() {
-        assert!(MAS_STORE_URL.starts_with("macappstore://apps.apple.com/app/id"));
+    fn the_store_link_is_the_expected_scheme() {
         assert!(MS_STORE_URL.starts_with("ms-windows-store://pdp/?productid="));
-        assert!(!is_release_url(MAS_STORE_URL) && !is_release_url(MS_STORE_URL));
+        assert!(!is_release_url(MS_STORE_URL));
     }
 
     #[test]
